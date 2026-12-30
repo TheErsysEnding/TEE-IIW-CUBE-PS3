@@ -1,0 +1,11 @@
+<!doctype html><!-- Draws the letters of the menu for mkfont.py: open this in a browser and save the text it shows as font.txt.
+Copyright (C) 2026 TheErsysEnding, SPDX-License-Identifier: GPL-2.0-only. The typeface is Rubik, SIL Open Font License 1.1 -->
+<meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;700;800&display=block"><pre id="o"></pre><script>
+(async()=>{const F=[[62,800],[44,800],[30,700],[26,700],[24,600],[22,400],[22,600],[20,400],[20,600],[17,400],[17,600]];
+const C=[];for(let i=32;i<127;i++)C.push(i);for(let i=161;i<256;i++)if(i!=173)C.push(i);for(const s of 'ĀāĂăĄąĆćČčĎďĐđĒēĘęĚěĞğĪīİıĹĺĽľŁłŃńŇňŌōŐőŒœŔŕŘřŚśŞşŠšŢţŤťŪūŮůŰűŸŹźŻżŽž–—‘’“”•…™')C.push(s.charCodeAt(0));
+for(const w of [400,600,700,800])await document.fonts.load(w+' 62px Rubik','Aéğş–™');
+const out=[],c=document.createElement('canvas');c.width=c.height=140;const x=c.getContext('2d',{willReadFrequently:true});
+for(const [z,w] of F){x.font=w+' '+z+'px Rubik';x.fontKerning='none';out.push('F '+z+' '+w+' '+document.fonts.check(x.font));
+for(const k of C){const s=String.fromCharCode(k),m=x.measureText(s),l=Math.floor(-m.actualBoundingBoxLeft)-1,r=Math.ceil(m.actualBoundingBoxRight)+1,t=Math.ceil(m.actualBoundingBoxAscent)+1,b=Math.ceil(m.actualBoundingBoxDescent)+1,W=Math.max(1,r-l),H=Math.max(1,t+b);x.clearRect(0,0,140,140);x.fillText(s,-l,t);const d=x.getImageData(0,0,W,H).data;let q='';for(let i=3;i<d.length;i+=4)q+=Math.round(d[i]/17).toString(16);out.push('G '+k+' '+m.width.toFixed(3)+' '+l+' '+t+' '+W+' '+H+' '+q)}
+const P="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:'-";const a={};for(const s of P)a[s]=x.measureText(s).width;x.fontKerning='normal';for(const p of P)for(const q of P){const k=x.measureText(p+q).width-a[p]-a[q];if(Math.abs(k)>=.4)out.push('K '+p.charCodeAt(0)+' '+q.charCodeAt(0)+' '+k.toFixed(2))}}
+document.getElementById('o').textContent=out.join('\n')+'\nEND'})()</script>

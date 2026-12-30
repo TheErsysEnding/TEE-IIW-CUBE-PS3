@@ -1,0 +1,23 @@
+# Build outputs
+build/
+__pycache__/
+*.o
+*.elf
+*.self
+*.pkg
+*.log
+# Never commit games, saves or keys
+games/
+keys.bin
+*.iso
+*.gcm
+*.ciso
+*.gcz
+*.rvz
+*.wia
+*.wbfs
+*.bin
+!data/sys/font_*.bin
+*.raw
+*.sav
+*.gci
