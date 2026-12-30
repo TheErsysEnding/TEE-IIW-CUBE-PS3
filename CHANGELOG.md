@@ -7,7 +7,6 @@ The first version on GitHub.
 - GameCube games can save: there is a memory card with 251 blocks in slot A now.
 - GameCube games that write with the letters of the console have them (free replacements).
 - Every game gets the same amount of memory, whatever has been played before.
-- The package is signed for consoles with custom firmware. Earlier test versions were packages for DEX consoles.
 
 ## V0.1.2
 

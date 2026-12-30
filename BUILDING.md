@@ -18,8 +18,8 @@ make -j$(nproc)
 
 | Result | What it is |
 |---|---|
-| `harissacube_ps3.gnpdrm.pkg` | The package in the releases, for consoles with custom firmware |
-| `harissacube_ps3.pkg` | The same, not finalized, for DEX consoles |
+| `harissacube_ps3.pkg` | The package in the releases |
+| `harissacube_ps3.gnpdrm.pkg` | The same, finalized. It is not used |
 | `harissacube_ps3.self` | The program alone |
 
 The Makefile does not know which files use which header. After a change in a header: `make clean`.
