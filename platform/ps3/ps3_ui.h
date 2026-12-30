@@ -6,7 +6,7 @@
 #include "../../core/common/cx_types.h"
 
 /* The menu only changes when somebody presses something, so it is drawn once and the RSX shows it as one picture. Nothing in
- * here knows the console: ui_test draws the same pictures on a PC. Colours are ARGB, sizes are pixels of 1280 x 720 */
+ * here knows the console, it would draw the same on a PC. Colours are ARGB, sizes are pixels of 1280 x 720 */
 enum { UI_W = 1280, UI_H = 720 };
 
 struct UiGlyph { u32 bits; u16 code, adv; s8 left, top; u8 w, h; };  /* adv in 1/16 */

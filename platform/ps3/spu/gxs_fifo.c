@@ -128,10 +128,24 @@ static void stop_there(const u8 *at)
     s_first = k;
 }
 
+/* The game will read pixels of the EFB when it hears of this one: the PPU has the RSX put them into RAM */
+static void pixels(u32 token)
+{
+    u32 i;
+    if (OFTEN(!g_rsx.tokens[0])) return;
+    for (i = 0; i < GXS_TOKENS; i++)
+        if (g_rsx.tokens[i] == token)
+        {
+            ask(GXS_ASK_SPECIAL, PART_NONE, GXS_RECORD_TOKEN, token, 0, 0);
+            return;
+        }
+}
+
 void fifo_finish(const u8 *end, u32 inList)
 {
     s_out.finishes++;
     stop_there(inList ? s_fifo.p : end);
+    pixels(GXS_TOKEN_DONE);
 }
 
 void fifo_token(const u8 *end, u32 inList, u32 token, u32 interrupt)
@@ -140,6 +154,7 @@ void fifo_token(const u8 *end, u32 inList, u32 token, u32 interrupt)
     s_out.token = token;
     s_out.tokenInt |= interrupt;
     stop_there(inList ? s_fifo.p : end);
+    if (interrupt) pixels(GXS_TOKEN | token);
 }
 
 /* ---- from the window into the room ---- */

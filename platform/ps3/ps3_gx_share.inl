@@ -20,8 +20,9 @@ GxsCopy *s_shareCopy;
 GxsRun *s_shareRun;
 u16 *s_shareOwner;      /* the texture that has this place */
 
-/* Memory for the programs. They stay for good, as the ones of this code do */
-enum { SHARE_PIECE = 256 * 1024 };
+/* Memory for the programs, in pieces that stay until all of them go: programs_drop() */
+enum { SHARE_PIECE = 256 * 1024, SHARE_HEAD = 16 /* where the piece before is */ };
+u8 *s_shareLast;
 u8 *s_sharePiece;
 u32 s_sharePieceEa, s_shareLeft;
 
@@ -29,14 +30,21 @@ u32 share_room(u32 bytes, u8 **p)
 {
     u32 ea;
     bytes = (bytes + 15) & ~15u;
-    if (bytes > SHARE_PIECE) return 0;
+    if (bytes > SHARE_PIECE - SHARE_HEAD) return 0;
     if (bytes > s_shareLeft)
     {
         u8 *b = (u8 *)memalign(128, SHARE_PIECE);
-        if (!b) return 0;
-        s_sharePiece = b;
-        s_sharePieceEa = ps3_gxs_ea(b, SHARE_PIECE, 4);
-        s_shareLeft = SHARE_PIECE;
+        if (!b)
+        {
+            programs_failed();
+            return 0;
+        }
+        *(u8 **)b = s_shareLast;
+        s_shareLast = b;
+        s_sharePiece = b + SHARE_HEAD;
+        s_sharePieceEa = ps3_gxs_ea(b, SHARE_PIECE, 4) + SHARE_HEAD;
+        s_shareLeft = SHARE_PIECE - SHARE_HEAD;
+        s_programBytes += SHARE_PIECE;
     }
     *p = s_sharePiece;
     ea = s_sharePieceEa;
@@ -44,6 +52,24 @@ u32 share_room(u32 bytes, u8 **p)
     s_sharePieceEa += bytes;
     s_shareLeft -= bytes;
     return ea;
+}
+
+/* All programs have gone */
+void share_drop(void)
+{
+    while (s_shareLast)
+    {
+        u8 *b = s_shareLast;
+        s_shareLast = *(u8 **)b;
+        free(b);
+    }
+    s_shareLeft = 0;
+    if (s_shareFp) memset(s_shareFp, 0, GXS_FPS * sizeof(GxsFp));
+    if (s_shareVp) memset(s_shareVp, 0, GXS_VPS * sizeof(GxsVp));
+    s_share.fp = NULL;
+    s_share.vp = NULL;
+    s_share.objects++;
+    s_share.touched |= GXS_TOUCHED_REGISTERS | GXS_TOUCHED_CONSTANTS | GXS_TOUCHED_PROGRAMS;
 }
 
 /* The place of this texture in the table shows what it is now */
@@ -120,6 +146,9 @@ void share_fp(const GxsWork *w)
             q->pad = 0;
         }
         memcpy(p + first, g->f.code, g->f.words * 4);
+        free(g->f.code); /* one of them is enough */
+        g->f.code = (u32 *)(p + first);
+        s_programBytes -= g->f.words * 4;
     }
     memset(o, 0, sizeof(*o));
     if (f)
@@ -146,6 +175,9 @@ void share_vp(const GxsWork *w)
         v->shared = share_room(v->instructions * 16, &p);
         if (!v->shared) return;
         memcpy(p, v->code, v->instructions * 16);
+        free(v->code);
+        v->code = (u32 *)p;
+        s_programBytes -= v->instructions * 16;
     }
     memset(o, 0, sizeof(*o));
     if (v)
@@ -469,8 +501,9 @@ void ps3_gx_share_fill(const GxsWork *w, u32 want)
 
 u32 ps3_gx_share_leave(GxsRsx *r)
 {
-    const u32 touched = s_share.touched;
-    u32 i;
+    u32 touched, i;
+    if (s_programBytes > PROGRAM_BYTES) programs_drop();
+    touched = s_share.touched;
     s_share.touched = 0;
     if (s_share.newCopies)
     {

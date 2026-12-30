@@ -76,7 +76,7 @@ u32 cx_jit_asked(u32 *fit);
 /* Finds landmarks in the way that the game goes again and again, and what it needs between two of them; from then on that is fetched ahead of time, see CxJit::path. Once a field like
    cx_jit_ask(). round: fields until the game is at the same place again. 0: not at work */
 int cx_jit_path(CxJit *j, int start, u32 round);
-/* Which loads write on the tape and which traces look at it is found out while the game runs, see t2_k.cpp: once a field, between two calls of cx_jit_run(). calm: the game does what it is
+/* Which loads write on the tape and which traces look at it is found out while the game runs, see the end of cx_jit_t2.cpp: once a field, between two calls of cx_jit_run(). calm: the game does what it is
    going to do for a while, and it has some work with it. spare: us that are left over in a field. Gives back what it is at */
 int cx_jit_tape_learn(CxJit *j, int calm, u32 spare);
 u32 cx_jit_tape_times(void); /* so often everything has been made anew for that: the order in the code memory is no longer what it was */

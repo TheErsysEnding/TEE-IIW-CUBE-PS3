@@ -42,6 +42,17 @@ struct Ps3GxView
 };
 int ps3_gx_show(const Ps3GxView *v);
 
+/*
+ * What the CPU of the game reads out of the EFB, for cx_bus_map_efb(): the depth or the colour of a pixel, out of one of the last pictures, but from the
+ * same moment of it. Without room for the results, which the RSX writes, everything is far away and black.
+ */
+enum { PS3_GX_PEEK_BYTES = 1024 };
+void ps3_gx_peek_room(u32 *mem, u32 offset);
+u32  ps3_gx_peek(void *sys, u32 addr, int size);
+/* For the thread that draws: at which moments the game does it (GxsRsx::tokens), and one of them has come */
+void ps3_gx_peek_tokens(u32 *tokens);
+void ps3_gx_peek_token(u32 token);
+
 /* For the picture tests: waits for the RSX and reads the EFB back, 640 x 528, ARGB and 24 bits of depth. Slow */
 void ps3_gx_read_efb(u32 *argb, u32 *depth);
 

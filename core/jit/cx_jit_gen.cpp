@@ -2221,7 +2221,7 @@ static Slow *w_slow(Gen *g, const Ea *e)
     return s;
 }
 
-/* A load that often waits for the memory: its address goes on the tape, and what is due there is asked for, see t2_i.cpp */
+/* A load that often waits for the memory: its address goes on the tape, and what is due there is asked for, see cx_jit_t2.cpp */
 static void w_tape(Gen *g, const Ea *e)
 {
     CxPpcCode *c = &g->c;
@@ -8549,7 +8549,7 @@ static void call_light(CxPpcCode *c, const CxJit *j, u64 fn)
     after_c(c);
 }
 
-/* A landmark of the tape, see t2_i.cpp. It is a line of the cache: the call of this, the word of the trace it has replaced and the way back, then the number of the run, that of the last
+/* A landmark of the tape, see cx_jit_t2.cpp. It is a line of the cache: the call of this, the word of the trace it has replaced and the way back, then the number of the run, that of the last
    one, and for each of them the place on the tape. In a round it goes back to where it was a round ago, and what lies between that and what has been fetched already is fetched too. The
    place is in r10 afterwards. Takes r0, r3 - r8, r11, cr0, CTR */
 static void emit_tape(CxPpcCode *c, CxJit *j)
@@ -8614,7 +8614,7 @@ static void emit_tape(CxPpcCode *c, CxJit *j)
     ppc_stwx(c, 10, 6, 4);
     ppc_blr(c);
 }
-/* The tape is not where it should be, see tape_look() in t2_e.cpp: a trace has another address than what it read. tapeKey is that address, tapeSpot where the table has the place of the last run
+/* The tape is not where it should be, see tape_look() in cx_jit_t2.cpp: a trace has another address than what it read. tapeKey is that address, tapeSpot where the table has the place of the last run
    with it, tapeAt the present one. If it is there, reading goes on from that one. Changes nothing but CTR */
 static void emit_tape_key(CxPpcCode *c, CxJit *j)
 {

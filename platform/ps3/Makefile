@@ -20,11 +20,11 @@ FSELF    := $(PS3DEV)/bin/fself
 SFO      := $(PS3DEV)/bin/sfo.py
 PKG      := $(PS3DEV)/bin/pkg.py
 PKG_FIN  := $(PS3DEV)/bin/package_finalize
-SFOXML   := $(PS3DEV)/bin/sfo.xml
+SFOXML   := sfo.xml
 ICON0    := ICON0.PNG
 
 TARGET    := harissacube_ps3
-TITLE     := TEE IIW CUBE V0.1.3
+TITLE     := TEE IIW CUBE V0.1.4
 APPID     := HCUBE0001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 BUILDDIR  := build
@@ -59,7 +59,8 @@ PPU_LDFLAGS := -T lv2_jit.ld -L$(PSL1GHT)/ppu/lib -Wl,--gc-sections -Wl,--wrap=m
 PPU_LIBS    := -lpngdec -ljpgdec -lsysmodule -lrsx -lgcm_sys -laudio -lio -lsysutil -llv2 -lm -lstdc++
 
 SPU_CFLAGS  := -O2 -I$(PSL1GHT)/spu/include -I$(PSL1GHT)/spu/include/simdmath -Wall
-SPU_LDFLAGS := -L$(PSL1GHT)/spu/lib -lsputhread
+# -s: the programs for the SPEs without symbols and debug information, they are smaller
+SPU_LDFLAGS := -L$(PSL1GHT)/spu/lib -lsputhread -s
 
 # Source lists
 CORE_CPP := $(wildcard $(ROOT)/core/*/*.cpp)

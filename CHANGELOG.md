@@ -1,5 +1,12 @@
 # Changes
 
+## V0.1.4 (30 December 2026)
+
+- Super Mario Galaxy goes on after the first galaxy: Pull Stars work, and so does everything else for which the game
+  looks at what lies under the pointer. Before, it was not possible to get any further than the first dome of the observatory.
+- Games may read single pixels of the picture with their CPU, colours and depth.
+- Long sessions: what the graphics programs of a game take of the memory has a limit now.
+
 ## V0.1.3 (30 December 2026)
 
 The first version on GitHub.

@@ -14,6 +14,7 @@
 
 #include <rsx/rsx.h>
 
+#include "../../core/common/cx_atomic.h"
 #include "../../core/common/cx_log.h"
 #include "../../core/common/cx_mem.h"
 #include "../../core/hw/cx_hw.h"
@@ -37,6 +38,7 @@ enum
     KEEP_BYTES = 32 * 1024 * 1024,                            /* for display lists that stay the same */
     XF_VIEWPORT = 0x101A,
     EFB_PITCH = CX_EFB_W * 4,
+    PEEK_M2MF = 1 << 13, /* the part of the RSX that copies memory, as in rsxSetTransferData() */
     FMT_RGBA8 = 6, FMT_C4 = 8, FMT_C8 = 9, FMT_C14X2 = 10, FMT_CMPR = 14
 };
 
@@ -49,6 +51,7 @@ struct Fp
     int bad;
     Ps3FpProgram f;
     u32 offset;         /* where the RSX reads it when there is nothing to fill in */
+    u32 block;          /* and the block of video memory there */
     u32 used;           /* so many constants are in it */
     u32 shared;         /* where the SPE finds it, 0: nowhere yet */
     s16 *dyn;           /* these */
@@ -219,6 +222,21 @@ void share_parts(const Tex *e);
 Copy *share_slot(const Area *a, u32 w, u32 h);
 u32 share_unpark(void);
 void share_checked(const Tex *e);
+void share_drop(void);
+u32 vram_get(u32 bytes, u32 *offset);
+
+/*
+ * Every new place of a game brings programs of its own. All of them together would take all the memory there is in some hours, and then there is none for
+ * the files either. So when they take too much all of them go, and those that are still needed are made again, which takes two or three pictures.
+ */
+enum { PROGRAM_BYTES = 2 * 1024 * 1024, PROGRAM_FEW = 256 * 1024 };
+u32 s_programBytes;
+
+/* There was no memory for one: when the others are to blame they go */
+void programs_failed(void)
+{
+    if (s_programBytes > PROGRAM_FEW) s_programBytes = PROGRAM_BYTES + 1;
+}
 
 /* ---- fragment programs ---- */
 
@@ -236,7 +254,12 @@ Fp *keep_fp(u64 hash, u32 proj, u32 unit, const Ps3FpProgram *made, int rc)
     Fp *f = (Fp *)calloc(1, sizeof(Fp));
     u32 bin = (u32)((hash ^ (hash >> 32) ^ proj ^ unit) % FP_BINS), i, k;
     s16 seen[FPC_COUNT];
-    if (!f) return NULL;
+    if (!f)
+    {
+        programs_failed();
+        return NULL;
+    }
+    s_programBytes += sizeof(Fp);
     f->hash = hash;
     f->proj = proj;
     f->unit = unit;
@@ -247,12 +270,18 @@ Fp *keep_fp(u64 hash, u32 proj, u32 unit, const Ps3FpProgram *made, int rc)
     f->f = *made;
     f->f.code = (u32 *)malloc(made->words * 4);
     f->f.patch = (Ps3FpPatch *)malloc((made->patches + 1) * sizeof(Ps3FpPatch));
-    if (!f->f.code || !f->f.patch) return f;
+    if (!f->f.code || !f->f.patch)
+    {
+        programs_failed();
+        return f;
+    }
+    s_programBytes += made->words * 4 + (made->patches + 1) * (u32)sizeof(Ps3FpPatch);
     memcpy(f->f.code, made->code, made->words * 4);
     memcpy(f->f.patch, made->patch, made->patches * sizeof(Ps3FpPatch));
     if (!made->patches)
     {
-        if (!ps3_vram_alloc(made->words * 4, &f->offset)) return f;
+        f->block = vram_get(made->words * 4, &f->offset);
+        if (!f->block) return f;
         memcpy(g_vram + f->offset, made->code, made->words * 4);
     }
     else
@@ -265,7 +294,12 @@ Fp *keep_fp(u64 hash, u32 proj, u32 unit, const Ps3FpProgram *made, int rc)
                 f->used++;
             }
         f->dyn = (s16 *)malloc(f->used * (sizeof(s16) + FP_RECENT * sizeof(float)) + 8);
-        if (!f->dyn) return f;
+        if (!f->dyn)
+        {
+            programs_failed();
+            return f;
+        }
+        s_programBytes += f->used * (u32)(sizeof(s16) + FP_RECENT * sizeof(float)) + 8;
         for (i = k = 0; i < FPC_COUNT; i++)
             if (seen[i]) f->dyn[k++] = (s16)i;
         for (i = 0; i < FP_RECENT; i++) f->recent[i].v = (float *)(f->dyn + ((f->used + 1) & ~1u)) + i * f->used;
@@ -319,7 +353,12 @@ Vp *get_vp(const CxGxVsKey *key, u32 texcoords, u32 colours)
     for (v = s_vp[bin]; v; v = v->next)
         if (v->hash == hash && v->texcoords == texcoords && v->colours == colours) return v->bad ? NULL : v;
     v = (Vp *)calloc(1, sizeof(Vp));
-    if (!v) return NULL;
+    if (!v)
+    {
+        programs_failed();
+        return NULL;
+    }
+    s_programBytes += sizeof(Vp);
     v->hash = hash;
     v->texcoords = texcoords;
     v->colours = colours;
@@ -336,12 +375,14 @@ Vp *get_vp(const CxGxVsKey *key, u32 texcoords, u32 colours)
     else if ((v->code = (u32 *)malloc(made.instructions * 16)) != NULL)
     {
         memcpy(v->code, s_vpCode, made.instructions * 16);
+        s_programBytes += made.instructions * 16;
         v->instructions = made.instructions;
         v->inputs = made.inputs;
         v->outputs = made.outputs;
         v->bad = 0;
         g_ps3GxStats.vertexPrograms++;
     }
+    else programs_failed();
     return v->bad ? NULL : v;
 }
 
@@ -375,6 +416,37 @@ void use_vp(Vp *v)
         g_ps3GxStats.vertexLoads++;
     }
     ps3_rsx_vp_use((u32)v->where, v->inputs, v->outputs);
+}
+
+/* All of them go. No batch waits for being drawn, and what the RSX still reads stays until it has done so */
+void programs_drop(void)
+{
+    u32 i;
+    for (i = 0; i < FP_BINS; i++)
+        while (s_fp[i])
+        {
+            Fp *f = s_fp[i];
+            s_fp[i] = f->next;
+            ps3_vram_retire(f->block);
+            if (!f->shared) free(f->f.code); /* else it lies in a piece of share_room() */
+            free(f->f.patch);
+            free(f->dyn);
+            free(f);
+        }
+    for (i = 0; i < VP_BINS; i++)
+        while (s_vp[i])
+        {
+            Vp *v = s_vp[i];
+            s_vp[i] = v->next;
+            if (!v->shared) free(v->code);
+            free(v);
+        }
+    s.pixels = 0;
+    s.fp = s.fpAlpha = NULL;
+    s.loadedN = 0;
+    s.vpNext = 0;
+    share_drop();
+    s_programBytes = 0;
 }
 
 /* ---- video memory for textures ---- */
@@ -1645,6 +1717,7 @@ void ps3_gx_stop(void)
 {
     if (!s.sys) return;
     forget_all();
+    programs_drop();
     ps3_rsx_finish();
     ps3_vram_collect(1);
     s.sys = NULL;
@@ -1767,6 +1840,169 @@ void ps3_gx_read_efb(u32 *argb, u32 *depth)
         if (argb) argb[i] = c[i];
         if (depth) depth[i] = z[i] >> 8;
     }
+}
+
+#include "spu/gxs_shared.h"
+
+/*
+ * Single pixels for the CPU. Super Mario Galaxy asks in every picture how deep it is under the pointer: only then it knows what can be reached with
+ * it and where a star bit flies to. It does so when a certain token comes up, in the middle of the picture: at its end the depth is gone. When it asks, the
+ * RSX is far behind, and waiting for it would take too long. So the RSX leaves the pixels that were asked for last in RAM when it comes to
+ * the same token of the next pictures, and a question gets what was at about this place in the newest one that is ready.
+ * The questions come from the main thread; the thread that draws is told of the tokens by the SPE.
+ */
+namespace
+{
+enum { PEEKS = 32, PEEK_SETS = 16, PEEK_ROOM = PS3_GX_PEEK_BYTES / 4, PEEK_LISTS = 8, PEEK_WIDE = 32, PEEK_IDLE = 120, PEEK_OPEN = 0x00BADBAD, PEEK_FAR = 0xFFFFFF };
+struct PeekList
+{
+    u32 n, at[PEEKS], token[PEEKS]; /* at: depth << 31 | y << 16 | x */
+};
+struct PeekSet
+{
+    u32 n, token, first, at[PEEKS]; /* the pixels: Peek::out from first on, and around its end */
+};
+struct Peek
+{
+    volatile u32 *out;          /* PEEK_ROOM pixels */
+    u32 offset;
+    PeekList list[PEEK_LISTS];  /* the questions of a field each, by the main thread */
+    u32 now, ready;             /* the one that is being written; the newest one that is complete */
+    u32 field, seen, idle;      /* the field of the last question; the last one the drawing knows of; so many sets since then */
+    PeekSet set[PEEK_SETS];     /* what the RSX has been told to write, by the thread that draws */
+    u32 made;                   /* how many so far, the newest one is at (made - 1) % PEEK_SETS */
+    u32 words;                  /* how many pixels these had, all together */
+};
+Peek s_peek;
+} // namespace
+
+void ps3_gx_peek_room(u32 *mem, u32 offset)
+{
+    memset(&s_peek, 0, sizeof(s_peek));
+    s_peek.idle = PEEK_IDLE + 1;
+    s_peek.offset = offset;
+    s_peek.out = mem;
+}
+
+/* The questions with one token: of the newest field, or of the one before, as a token may come up in every other picture only */
+static const PeekList *peek_list(u32 age) { return &s_peek.list[(cx_load_acquire(&s_peek.ready) + PEEK_LISTS - age) % PEEK_LISTS]; }
+
+void ps3_gx_peek_tokens(u32 *tokens)
+{
+    const u32 field = cx_load_relaxed(&s_peek.field);
+    u32 age, i, k, n = 0;
+    for (i = 0; i < GXS_TOKENS; i++) tokens[i] = 0;
+    if (!s_peek.out) return;
+    if (field != s_peek.seen) s_peek.idle = 0;
+    s_peek.seen = field;
+    if (s_peek.idle > PEEK_IDLE)
+    {
+        if (s_peek.made) cx_store_release(&s_peek.made, 0); /* the next time these are too old */
+        return;
+    }
+    for (age = 0; age < 2; age++)
+    {
+        const PeekList *l = peek_list(age);
+        for (i = 0; i < l->n; i++)
+        {
+            for (k = 0; k < n && tokens[k] != l->token[i]; k++) {}
+            if (k == n && n < GXS_TOKENS) tokens[n++] = l->token[i];
+        }
+    }
+}
+
+void ps3_gx_peek_token(u32 token)
+{
+    PeekSet *t = &s_peek.set[s_peek.made % PEEK_SETS];
+    u32 age, i, *p;
+    s_peek.idle++;
+    if (!s_peek.out) return;
+    t->n = 0;
+    t->token = token;
+    t->first = s_peek.words;
+    for (age = 0; age < 2 && !t->n; age++)
+    {
+        const PeekList *l = peek_list(age);
+        for (i = 0; i < l->n && i < PEEKS; i++)
+            if (l->token[i] == token) t->at[t->n++] = l->at[i];
+    }
+    if (!t->n) return;
+    for (i = 0; i < t->n; i++) s_peek.out[(t->first + i) % PEEK_ROOM] = PEEK_OPEN;
+    cx_store_release(&s_peek.words, s_peek.words + t->n);
+    cx_sync();
+    flush_batch();
+    ps3_rsx_idle(); /* everything up to here is drawn */
+    p = rsx_begin(3);
+    p[0] = rsx_head(PEEK_M2MF | 0x184, 2); /* from video memory to main memory */
+    p[1] = GCM_DMA_MEMORY_FRAME_BUFFER;
+    p[2] = GCM_DMA_MEMORY_HOST_BUFFER;
+    rsx_end(p + 3);
+    for (i = 0; i < t->n; i++)
+    {
+        const u32 x = t->at[i] & 0x3FF, y = t->at[i] >> 16 & 0x3FF;
+        p = rsx_begin(9);
+        p[0] = rsx_head(PEEK_M2MF | 0x30C, 8);
+        p[1] = (t->at[i] >> 31 ? s.efb.depth : s.efb.colour) + y * EFB_PITCH + x * 4;
+        p[2] = s_peek.offset + (t->first + i) % PEEK_ROOM * 4;
+        p[3] = p[4] = 0;
+        p[5] = 4;
+        p[6] = 1;
+        p[7] = 1 << 8 | 1;
+        p[8] = 0;
+        rsx_end(p + 9);
+    }
+    ps3_rsx_idle(); /* before anything else is drawn */
+    cx_store_release(&s_peek.made, s_peek.made + 1);
+}
+
+u32 ps3_gx_peek(void *ctx, u32 addr, int)
+{
+    const CxSystem *sys = (const CxSystem *)ctx;
+    const u32 depth = addr >> 22 & 1, x = addr >> 2 & 0x3FF, y = addr >> 12 & 0x3FF, place = depth << 31 | y << 16 | x, field = (u32)sys->vi.fields;
+    /* a game that is not in the interrupt of a token has waited until everything was drawn */
+    const u32 token = sys->gpu.peSignalToken ? GXS_TOKEN | sys->gpu.peToken : (u32)GXS_TOKEN_DONE, made = cx_load_acquire(&s_peek.made);
+    PeekList *l;
+    u32 age, i;
+    if (!s_peek.out || x >= CX_EFB_W || y >= CX_EFB_H) return depth ? PEEK_FAR : 0;
+    if (field != s_peek.field) /* the questions of the field before are complete */
+    {
+        if (s_peek.list[s_peek.now].n)
+        {
+            cx_store_release(&s_peek.ready, s_peek.now);
+            s_peek.now = (s_peek.now + 1) % PEEK_LISTS;
+        }
+        s_peek.list[s_peek.now].n = 0;
+        s_peek.field = field;
+    }
+    l = &s_peek.list[s_peek.now];
+    for (i = 0; i < l->n && (l->at[i] != place || l->token[i] != token); i++) {}
+    if (i == l->n && i < PEEKS)
+    {
+        l->at[i] = place;
+        l->token[i] = token;
+        l->n = i + 1;
+    }
+    for (age = 1; age < PEEK_SETS && age <= made; age++)
+    {
+        const PeekSet *t = &s_peek.set[(made - age) % PEEK_SETS];
+        u32 best = PEEK_WIDE + 1, at = 0, v;
+        if (cx_load_acquire(&s_peek.words) - t->first > PEEK_ROOM) break; /* there are newer ones at its place */
+        if (t->token != token) continue;
+        for (i = 0; i < t->n; i++)
+        {
+            const s32 dx = (s32)(t->at[i] & 0x3FF) - (s32)x, dy = (s32)(t->at[i] >> 16 & 0x3FF) - (s32)y;
+            const u32 a = (u32)(dx < 0 ? -dx : dx), b = (u32)(dy < 0 ? -dy : dy), d = a > b ? a : b;
+            if (t->at[i] >> 31 == depth && d < best)
+            {
+                best = d;
+                at = i;
+            }
+        }
+        if (best > PEEK_WIDE) continue;
+        v = s_peek.out[(t->first + at) % PEEK_ROOM];
+        if (v != PEEK_OPEN) return depth ? v >> 8 : v;
+    }
+    return depth ? PEEK_FAR : 0;
 }
 
 #include "ps3_gx_share.inl"

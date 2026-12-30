@@ -478,6 +478,8 @@ static const UiGlyph *glyph(int font, u32 code)
 {
     const UiGlyph *g = &g_uiGlyphs[g_uiFaces[font].first];
     int a = 0, b = g_uiFaces[font].count - 1;
+    if (code == 354 || code == 355) code = code == 354 ? 'T' : 't'; /* with a cedilla, Rubik has none */
+    else if (code >= 536 && code <= 539) code = "SsTt"[code - 536];     /* with a comma */
     while (a <= b)
     {
         const int m = (a + b) / 2;

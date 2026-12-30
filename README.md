@@ -55,7 +55,7 @@ The easiest way is RVZ: [Dolphin](https://dolphin-emu.org) converts your dumps o
 
 The other formats hold a Wii disc as it is, and that is encrypted. The emulator comes **without any keys**. If you want to
 use these formats, copy the `keys.bin` that BootMii has made from your own Wii to `/dev_hdd0/ROMS/keys.bin`. One file is
-enough for all games. So far this has only been tested with a file made for the test, so please say if yours does not work.
+enough for all games. This way has hardly been tested yet, so please say if yours does not work.
 
 The first start of a game is slower than the next ones: the emulator learns how the game runs and remembers it.
 
@@ -110,7 +110,7 @@ Open an [issue](https://github.com/TheErsysEnding/TEE-IIW-CUBE-PS3/issues) and t
 - your console and its firmware (for example: Slim, CEX or DEX or HEN, which version),
 - the game with its region and format, and what you saw,
 - and attach `/dev_hdd0/game/HCUBE0001/USRDIR/harissacube.log`. It is written anew at each start, so get it right after the
-  problem.
+  problem. The names of your game files are in it.
 
 ## What it keeps on the console
 
@@ -123,7 +123,7 @@ Everything except your games is in `/dev_hdd0/game/HCUBE0001/USRDIR/`:
 | `settings.txt`, `games.txt` | Your settings and the library |
 | `learned/` | What the emulator knows about your games. It may be deleted at any time |
 | `harissacube.log` | The log of the last start |
-| `moves_game.bin` | The last eight minutes of controller movement, for finding faults in the motion controls. It stays on your console |
+| `moves_game.bin`, `moves_test.bin` | The last eight minutes of controller movement, and what the movement test has recorded, for finding faults in the motion controls. They stay on your console |
 
 Removing the app removes all of that, your saves as well. Copy `nand/` and `MemoryCardA.raw` first if you want to keep them.
 A new version is installed over the old one, and the saves stay.

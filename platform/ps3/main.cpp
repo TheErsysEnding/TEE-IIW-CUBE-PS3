@@ -898,9 +898,9 @@ static int start_game(const std::string &path)
         if (there || !cx_wii_readable(s_disc))
         {
             CX_ERROR("[ps3] %s is encrypted, and %s", path.c_str(), !found ? "there is no keys.bin" : there ? "keys.bin is something else" : "keys.bin does not fit");
-            s_menu.panel = !found ? std::string("This game is encrypted\nUse an RVZ file of it. That is the best way, and it saves a lot of space.\nOr copy keys.bin, the keys of your own Wii, to /dev_hdd0/ROMS/")
+            s_menu.panel = !found ? std::string("This game is encrypted\nConvert your dump to RVZ with Dolphin on a PC. That is the best way, and it saves a lot of space.\nOr copy keys.bin, the keys of your own Wii, to /dev_hdd0/ROMS/")
                 : std::string("keys.bin does not fit\nThe file ") + found + (there ? " is not the one with the keys of a Wii." : " does not open this game.") +
-                    "\nUse the keys.bin that BootMii makes from your own Wii, or an RVZ file of the game. RVZ needs no keys and saves a lot of space.";
+                    "\nUse the keys.bin that BootMii makes from your own Wii, or convert your dump to RVZ. RVZ needs no keys and saves a lot of space.";
             s_startError.clear();
             cx_disc_close(s_disc);
             s_disc = NULL;
@@ -1002,6 +1002,7 @@ static int start_game(const std::string &path)
     {
         ps3_gx_start(s_sys);
         ps3_draw_start(s_sys);
+        cx_bus_map_efb(&s_sys->bus, ps3_gx_peek, NULL, s_sys); /* a game may look at single pixels */
     }
     CX_INFO("[ps3] started in %u ms with the %s, drawing: %s, %u KB free; the game's memory is at %08X, the code at %08X", (u32)((now_us() - t0) / 1000),
             fastMem ? "JIT, fast memory" : s_useJit ? "JIT" : "interpreter", s_useRsx ? "RSX" : "software", free_memory_kb(), (u32)(uintptr_t)s_sys->bus.ram,

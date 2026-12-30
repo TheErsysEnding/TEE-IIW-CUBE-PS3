@@ -2,7 +2,7 @@
 Copyright (C) 2026 TheErsysEnding, SPDX-License-Identifier: GPL-2.0-only. The typeface is Rubik, SIL Open Font License 1.1 -->
 <meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;700;800&display=block"><pre id="o"></pre><script>
 (async()=>{const F=[[62,800],[44,800],[30,700],[26,700],[24,600],[22,400],[22,600],[20,400],[20,600],[17,400],[17,600]];
-const C=[];for(let i=32;i<127;i++)C.push(i);for(let i=161;i<256;i++)if(i!=173)C.push(i);for(const s of 'ĀāĂăĄąĆćČčĎďĐđĒēĘęĚěĞğĪīİıĹĺĽľŁłŃńŇňŌōŐőŒœŔŕŘřŚśŞşŠšŢţŤťŪūŮůŰűŸŹźŻżŽž–—‘’“”•…™')C.push(s.charCodeAt(0));
+const C=[];for(let i=32;i<127;i++)C.push(i);for(let i=161;i<256;i++)if(i!=173)C.push(i);for(const s of 'ĀāĂăĄąĆćČčĎďĐđĒēĘęĚěĞğĪīİıĹĺĽľŁłŃńŇňŌōŐőŒœŔŕŘřŚśŞşŠšŤťŪūŮůŰűŸŹźŻżŽž–—‘’“”•…™')C.push(s.charCodeAt(0));
 for(const w of [400,600,700,800])await document.fonts.load(w+' 62px Rubik','Aéğş–™');
 const out=[],c=document.createElement('canvas');c.width=c.height=140;const x=c.getContext('2d',{willReadFrequently:true});
 for(const [z,w] of F){x.font=w+' '+z+'px Rubik';x.fontKerning='none';out.push('F '+z+' '+w+' '+document.fonts.check(x.font));

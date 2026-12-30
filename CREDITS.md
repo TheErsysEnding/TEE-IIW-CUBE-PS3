@@ -3,7 +3,7 @@
 ## HarissaCube
 
 TEE IIW CUBE is a port of **HarissaCube**, the GameCube and Wii emulator for the Xbox 360 by **Mohamed Aymen**
-(https://github.com/kernel64/HarissaCube, GPL-2.0-only). Everything in `core/` comes from there: the processor and its
+(https://github.com/kernel64/HarissaCube, GPL-2.0-only). Nearly everything in `core/` comes from there: the processor and its
 recompiler, the hardware of both consoles, the graphics commands, the sound programs, the disc formats and the Wii's
 system functions. Files in `core/` that were changed for the PS3 say so at the top.
 

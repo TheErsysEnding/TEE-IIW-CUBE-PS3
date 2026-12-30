@@ -68,9 +68,10 @@ enum
 };
 /*
  * Records of the queue that are no commands. SYNC: the main thread wants to look at the registers. CALL: the PPU shows a picture, which may also happen
- * a little later, but in this order and before anything changes the picture. All other numbers are for the PPU as well
+ * a little later, but in this order and before anything changes the picture. All other numbers are for the PPU as well.
+ * TOKEN is never in the queue: the SPE asks this when it has come to one of GxsRsx::tokens
  */
-enum { GXS_RECORD_CALL = 1, GXS_RECORD_SYNC = 0x47585300 };
+enum { GXS_RECORD_CALL = 1, GXS_RECORD_SYNC = 0x47585300, GXS_RECORD_TOKEN = 0x47585301 };
 typedef struct
 {
     uint32_t seq, kind;
@@ -138,7 +139,7 @@ typedef struct
     uint32_t made;    /* as State::made, by both */
     uint32_t pictures; /* as State::pictures, by both */
     uint32_t flip;    /* the fence behind the last change of the picture on the screen: when the RSX has passed it, that is done */
-    uint32_t pad[3];
+    uint32_t tokens[7]; /* GXS_TOKENS: when these come up the game reads pixels of the EFB, by the PPU. 0: no more of them */
     uint32_t fence[GXS_RING_SEGS];
     GxsRing ring[GXS_RINGS];
     GxsPicture picture[GXS_PICTURES];
@@ -152,6 +153,7 @@ enum
     GXS_MODE_WIDE = 4,       /* g_cxGxWidescreen */
     GXS_MODE_PICTURES = 8    /* the next copy to the screen is not an ordinary one */
 };
+enum { GXS_TOKENS = 7, GXS_TOKEN = 0x10000 /* | its value: one with an interrupt */, GXS_TOKEN_DONE = 0x20000 /* a finish */ };
 enum { GXS_TOUCHED_REGISTERS = 1, GXS_TOUCHED_CONSTANTS = 2, GXS_TOUCHED_PROGRAMS = 4 /* vertex programs */ };
 enum { GXS_JUMP = 0x20000000, GXS_VP_ROOM = 508 /* RSX_VP_FLAT */ };
 

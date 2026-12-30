@@ -255,7 +255,7 @@ struct CxJit
     int pathWhat;       /* 1: loads, 2: stores */
     int pathWalk;       /* now the game runs instruction by instruction */
     u32 *rtMark;        /* the landmarks go there */
-    int tape;           /* loads that often come from memory write their address on a tape, and what they read a round ago is fetched so many words before it is its turn, see t2_i.cpp. 0: no */
+    int tape;           /* loads that often come from memory write their address on a tape, and what they read a round ago is fetched so many words before it is its turn, see cx_jit_t2.cpp. 0: no */
     u32 tapeAt;         /* the place of the next word */
     int tapeLay;        /* the landmarks 1: write down where on the tape they are, 0: go there */
     u32 tapeFar, tapeLate; /* so many were somewhere else; bytes too many in front of them */

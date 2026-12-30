@@ -52,7 +52,7 @@ enum
     NF_SGL = 32768    /* exactly a number of single precision */
 };
 enum { MK_LHS = 100, /* mac without NF_MAC: a load that surely reads what a store of the trace has just written */
-       MK_TAPE = 101, /* something for the tape, before the next exit: see t2_i.cpp */
+       MK_TAPE = 101, /* something for the tape, before the next exit: see further down */
        MK_LOOK = 102 }; /* is the tape where it should be? A branch to emit_tape_key() that comes back */
 
 /* the host register of each slot, as in cx_jit_gen.cpp */
@@ -1901,7 +1901,7 @@ struct Head
 
 static u32 *s_head, s_epoch, s_nGqr;
 static Head *s_info;            /* of s_head[k] */
-static u8 s_told[1 << HEAD_BITS]; /* of s_head[k] too: 1: it is known which of its loads wait for the memory, see t2_k.cpp */
+static u8 s_told[1 << HEAD_BITS]; /* of s_head[k] too: 1: it is known which of its loads wait for the memory, see further down */
 static u32 (*s_gqr)[8];
 static u64 *s_ways;             /* of s_head[k] as well: which way the game goes at the branches of the trace that begins there, see T2::ways and watch_told() */
 enum { WAY_ON, WAY_TAKEN, WAY_BOTH, WAY_NEW, WAY_MOST = 31 }; /* a jump by a register: ON: the trace ends there, TAKEN: it goes on at the next one of s_goals, BOTH: the trace knows by itself */
@@ -6511,7 +6511,7 @@ extern u32 g_pcStep;
 static inline u32 path_tick(void) { return 0; }
 #endif
 
-enum { PATH_OFF, PATH_COUNT, PATH_WATCH, PATH_STEP, PATH_WALK, PATH_PLAY, PATH_LAY, PATH_TAPE, PATH_KEYS }; /* the last three: the tape, see t2_i.cpp */
+enum { PATH_OFF, PATH_COUNT, PATH_WATCH, PATH_STEP, PATH_WALK, PATH_PLAY, PATH_LAY, PATH_TAPE, PATH_KEYS }; /* the last three: the tape, see further down */
 enum { PATH_LOG = 1 << 16, PATH_PASSES = 1 << 16, PATH_LINES = 1 << 17, PATH_STEPS = 4096, PATH_HASH = 1 << 16, PATH_UNIT = 10, PATH_NEAR = 300000, PATH_LONG = 1024,
        PATH_MEM1 = CX_RAM_SIZE >> 7, PATH_ALL = PATH_MEM1 + (CX_MEM2_SIZE >> 7) };
 struct PathMark
@@ -7108,7 +7108,7 @@ static struct Tape
 {
     u32 *ring;
     void *all;
-    u32 *left; /* for each hook: so many runs of its trace until the one that is watched, see t2_k.cpp */
+    u32 *left; /* for each hook: so many runs of its trace until the one that is watched, see further down */
     u32 nKnown, from;
     u32 known[TAPE_HASH];
 } s_tape;
@@ -7377,7 +7377,7 @@ static int pick_more(Pick *p, u32 most)
    - When the game leaves the trace there, the interpreter goes on with it for as long as a trace may be. If most runs go another way than the trace has guessed, it is made anew the way they
      go and watched once more.
    - The traces with loads that wait are made anew and write on the tape, for a while with their number in front of the words.
-   - What they write in a few fields is kept, and the numbers say where the runs begin. t2_j.cpp chooses who looks.
+   - What they write in a few fields is kept, and the numbers say where the runs begin. The part above chooses who looks.
    - All of them are made once more, the way they stay.
    It goes into the file, so the next time the traces are right from the beginning, and only what is new is watched. A bit of all that is done in each field */
 enum { LEARN_OFF, LEARN_WATCH, LEARN_NUMBERS, LEARN_KEEP, LEARN_SORT, LEARN_PICK, LEARN_LAST, LEARN_DONE };

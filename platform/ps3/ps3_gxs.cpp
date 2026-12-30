@@ -388,6 +388,7 @@ void leave(void)
     s_rsx.dead = g_rsxDead;
     s_rsx.flip = g_rsxFlip;
     s_rsx.modes = modes();
+    ps3_gx_peek_tokens(s_rsx.tokens);
 }
 
 u32 asks(const Ps3GxsStats *t)
@@ -494,7 +495,8 @@ int ps3_gxs_serve(u32 us)
     {
     case GXS_ASK_COMMAND: command(a[0], a[1], a[2], (int)a[3], a[4], a[5]); break;
     case GXS_ASK_SPECIAL:
-        cx_gpu_draw_special(s_p, a[0], a[1]);
+        if (a[0] == GXS_RECORD_TOKEN) ps3_gx_peek_token(a[1]);
+        else cx_gpu_draw_special(s_p, a[0], a[1]);
         park();
         break;
     case GXS_ASK_STORE: pending_in(); break;
@@ -519,7 +521,7 @@ int ps3_gxs_serve(u32 us)
     g_ps3GxsStats.slept += g_rsxSlept - slept;
     cx_store_release((volatile u32 *)&s_door.answer, s_ask.seq);
     cx_sync();
-    if (g_ps3GxsTell && s_ask.kind == GXS_ASK_SPECIAL) tell();
+    if (g_ps3GxsTell && s_ask.kind == GXS_ASK_SPECIAL && a[0] != GXS_RECORD_TOKEN) tell();
     return 1;
 }
 
@@ -560,6 +562,7 @@ int ps3_gxs_start(CxSystem *s, CxGpuParser *p)
     w[0] = w[1] = w[2] = 0;
     s_rsx.mark = 12;
     w[3] = GXS_JUMP | (s_ringOffset + 12);
+    ps3_gx_peek_room((u32 *)(s_ring + GXS_RING_BYTES - PS3_GX_PEEK_BYTES), s_ringOffset + GXS_RING_BYTES - PS3_GX_PEEK_BYTES); /* nothing else is there */
     cx_sync();
     s_library = g_rsx;
     w = rsx_begin(1);

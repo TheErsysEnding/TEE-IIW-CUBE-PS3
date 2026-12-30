@@ -7,9 +7,9 @@
 #include <vector>
 #include "ps3_ui.h"
 
-/* The Makefile takes the title for the XMB from here, see there */
+/* The title for the XMB is in the Makefile: both have to be changed */
 #define MENU_NAME "TEE IIW CUBE"
-#define MENU_VERSION "V0.1.3"
+#define MENU_VERSION "V0.1.4"
 
 /* What it shows and what a button does. It neither knows the pads nor the RSX: main.cpp gives it what was pressed and does what it asks for */
 enum MenuKey /* the same bits as Ps3UiBtn */
