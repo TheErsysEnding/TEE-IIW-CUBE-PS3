@@ -236,7 +236,10 @@ static void blocks_fill(u32 next)
         wr = s_wr; /* the one from above may be from the time before that */
         __asm__ __volatile__("lwsync" : : : "memory");
         s_heard.known = 0;
+        s_heard.dry = 1;
+        s_heard.waited = 0;
         s_heard.echo.loud = 0;
+        s_hush = 0;
         s_ready = 0;
     }
     for (k = 0; k < s_ready && s_made[k].final; k++) {}

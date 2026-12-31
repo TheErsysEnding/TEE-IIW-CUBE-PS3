@@ -1,13 +1,15 @@
 # Changes
 
-## V0.1.4.1 (not released yet, see [HOTFIX-V0.1.4.1.md](HOTFIX-V0.1.4.1.md))
+## V0.1.4.1 (31 December 2026)
 
 - Sound: no more ticking. It came three times a second from the second game on that was played without leaving the
   emulator in between.
-- Sound: the pitch does not drop any more when a game cannot keep up for a moment.
+- Sound: the pitch does not drop any more when a game cannot keep up for a moment, and pausing or leaving a game fades
+  out cleanly without an echo.
 - Games run smoother while the emulator still learns them, above all when they are started for the first time after an
   update. It learns in the time that is left at the end of a picture now, not in the middle of it.
 - START+SELECT does not end a game any more when there is no memory for the pause menu, for example in Mario Kart Wii.
+  Games also have 3 MB more free memory now.
 - Some rare faults of the recompiler.
 
 ## V0.1.4 (30 December 2026)

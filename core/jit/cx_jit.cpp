@@ -3260,7 +3260,11 @@ void cx_jit_t2_spend(CxJit *j, u32 least)
     const u32 full = cx_jit_ctx(j, c);
     const u64 t0 = now(j);
     u32 left;
-    if ((!s_waits && !j->t2Soon) || j->flushReq || j->t2PlanReq || !(full >> 1 & full & 1) || full != j->quickGen || full != j->fullGen) return; /* the field after this one */
+    if ((!s_waits && !j->t2Soon) || j->flushReq || j->t2PlanReq || !(full >> 1 & full & 1) || full != j->quickGen || full != j->fullGen)
+    {
+        j->t2Soon = 0;
+        return; /* the field after this one */
+    }
     if (least > 1 && !s_waits) least = 1;
     regs_get(c, &was);
     left = cx_jit_t2_left_us(j);

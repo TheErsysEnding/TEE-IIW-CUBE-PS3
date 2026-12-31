@@ -106,8 +106,8 @@ static void check_start(CxRcCtx *x)
         s_chkRamC = (u8 *)malloc(CX_RAM_SIZE);
         s_chkGp = (u8 *)malloc(CHK_GP + 64);
         s_chkSeq = (u8 *)malloc(CHK_GP + 256);
-        if (!s_chkRam || !s_chkRamC || !s_chkGp || !s_chkSeq) return;
     }
+    if (!s_chkRam || !s_chkRamC || !s_chkGp || !s_chkSeq) return;
     if (c->exceptions) return;
     drain(x);
     memcpy(s_chkRam, x->ram, CX_RAM_SIZE);

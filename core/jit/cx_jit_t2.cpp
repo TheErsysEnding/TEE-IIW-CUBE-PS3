@@ -5089,7 +5089,7 @@ static inline u64 t2_clock(void) { u64 t; do __asm__ __volatile__("mftb %0" : "=
 static inline u64 t2_clock(void) { return 0; }
 #endif
 
-void cx_jit_t2_time(CxJit *j, u32 us) { j->t2Until = t2_clock() + 80 * us + 1; }
+void cx_jit_t2_time(CxJit *j, u32 us) { j->t2Until = t2_clock() + 80ull * us + 1; }
 
 /* us until the field is over. A million: nobody has said that, it does not matter how long something takes */
 u32 cx_jit_t2_left_us(const CxJit *j)
@@ -5101,7 +5101,7 @@ u32 cx_jit_t2_left_us(const CxJit *j)
 }
 
 /* What takes longer than a moment waits for a field with enough time for it, but not for ever */
-enum { STEP_ROUND, STEP_PLAN, STEP_ASK, STEPS, STEP_WAIT = 90 /* fields */, STEP_REST = 400 /* us */, STEP_SMALL = 1200 /* us: there is still time for some of the small ones */ };
+enum { STEP_ROUND, STEP_PLAN, STEP_ASK, STEPS, STEP_WAIT = 90 /* fields */, STEP_REST = 400 /* us */, STEP_SMALL = 1200 /* us: there is still time for some of the small ones */, STEP_LONG = 6000 /* us: a stop by the disk must not keep this away */ };
 static u32 s_stepCost[STEPS] = { 2000, 2500, 3000 }, s_stepWait[STEPS]; /* us */
 static u64 s_stepAt;
 
@@ -5115,9 +5115,13 @@ static int step_may(const CxJit *j, int what)
 
 static void step_did(int what)
 {
-    const u32 took = (u32)(t2_clock() - s_stepAt) / 80;
-    u32 *cost = &s_stepCost[what];
-    if (s_stepAt) *cost = took > *cost ? took : *cost - (*cost - took) / 4;
+    u64 dt;
+    u32 took, *cost = &s_stepCost[what];
+    if (!s_stepAt) return;
+    dt = t2_clock() - s_stepAt;
+    s_stepAt = 0;
+    took = dt < 80ull * STEP_LONG ? (u32)(dt / 80) : (u32)STEP_LONG;
+    *cost = took > *cost ? took : *cost - (*cost - took) / 4;
 }
 static u32 s_mainAt, s_mainEnd, s_outAt, s_outEnd; /* places for traces and for their ways out in the code memory, see t2_room() */
 enum { FM_LIST = 4096, PLAN_MOST = 6000 };
@@ -5234,6 +5238,11 @@ void cx_jit_t2_free(void)
     s_ind = NULL;
     s_nRec = s_nRef = s_refFree = s_refsFree = s_refPage = 0;
     memset(s_lives, 0, sizeof(s_lives));
+    s_stepCost[STEP_ROUND] = 2000;
+    s_stepCost[STEP_PLAN] = 2500;
+    s_stepCost[STEP_ASK] = 3000;
+    memset(s_stepWait, 0, sizeof(s_stepWait));
+    s_stepAt = 0;
 }
 
 /* ---- in which order the pieces run ----
@@ -8775,22 +8784,33 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
             l->early = calm < 0;
             l->toldRound = k;
             watch_list(l, 0);
-            step_did(STEP_ROUND);
             l->wide = 0;
             l->round++;
             CX_INFO("[tape] round %u: %u traces to watch; %u are known, %u of them with loads that wait, %u times one goes another way, after %u runs (%u for nothing, %u us) in %u fields", l->round, l->nTodo, l->told, l->fresh, l->turns, l->runs, l->lost, (u32)(l->tRun / 80), l->fields);
-            if (l->nTodo) break;
+            if (l->nTodo)
+            {
+                step_did(STEP_ROUND);
+                break;
+            }
         }
-        if (!soon && calm > 0 && l->wides < (l->turns ? WIDE_ROUNDS : 1) && l->left >= TUNE(9, WIDE_SPARE) && tape_looks())
+        if (!soon && calm > 0 && l->wides < (l->turns ? WIDE_ROUNDS : 1) && l->left >= TUNE(9, WIDE_SPARE) && (hurry || l->least > WATCH_FREE) && tape_looks())
         {
             watch_list(l, 1);
-            step_did(STEP_ROUND);
             l->wide = 1;
+            l->poor = 0;
             l->wides++;
             CX_INFO("[tape] %u us are left over: %u more traces to watch; %u are known, %u of them with loads that wait, after %u runs in %u fields", l->left, l->nTodo, l->told, l->fresh, l->runs, l->fields);
-            if (l->nTodo) break;
+            if (l->nTodo)
+            {
+                step_did(STEP_ROUND);
+                break;
+            }
         }
-        if (calm < 0) break; /* it goes on once the game does what it will go on doing */
+        if (calm < 0) /* it goes on once the game does what it will go on doing */
+        {
+            step_did(STEP_ROUND);
+            break;
+        }
         l->wide = 0;
         l->early = 0;
         for (k = 0; k < HOOKS; k++)
