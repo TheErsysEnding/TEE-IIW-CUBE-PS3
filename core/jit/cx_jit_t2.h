@@ -66,6 +66,11 @@ int cx_jit_t2_memory(CxJit *j, int (*io)(void *user, void *p, u32 bytes), void *
 u32 cx_jit_t2_plan(const CxJit *j);
 u32 cx_jit_t2_next(CxJit *j);
 u32 cx_jit_t2_left(void);
+/* The time that a field leaves over: us from now on. Until this is said it does not matter how long something takes */
+void cx_jit_t2_time(CxJit *j, u32 us);
+u32 cx_jit_t2_left_us(const CxJit *j);
+/* With CxJit::t2Later, when the field is over: the traces that wait are made, and then some of those of the plan (t2Soon), as long as there is time; at least so many that wait. To be called between two pieces of the game */
+void cx_jit_t2_spend(CxJit *j, u32 least);
 void cx_jit_t2_stop(void);
 /* The same for the first stage's blocks that are known from before: from the beginning; at most so many, looking at no more than so many. 0: none is left */
 void cx_jit_known_plan(void);

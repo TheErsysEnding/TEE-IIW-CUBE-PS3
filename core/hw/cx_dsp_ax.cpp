@@ -1373,9 +1373,11 @@ int cx_ax_selftest(u32 cases, u32 seed)
     }
     {
         enum { CHAIN = 40, BASE = 0x00100000, STRIDE = 0x200, UPD = 0x00180000, REGION = 0x00100000 };
-        static u8 snap[REGION], after[REGION];
+        static u8 *snap, *after; /* 2 MB that nobody else needs */
         static int bufSnap[9][FRAME], bufOld[9][FRAME], wbufSnap[WBUFS][WFRAME], wbufOld[WBUFS][WFRAME];
         u32 chains = cases / 50 + 1, ch;
+        if (!snap && (snap = (u8 *)malloc(2 * REGION)) != NULL) after = snap + REGION;
+        if (!snap) chains = 0;
         for (ch = 0; ch < chains && bad < 5; ch++)
         {
             int wii = (int)(ch & 1), v, k;

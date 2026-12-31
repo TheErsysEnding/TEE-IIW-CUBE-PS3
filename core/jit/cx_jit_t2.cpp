@@ -745,8 +745,11 @@ static const struct { u8 op, size; u16 xo; } s_mem[] = {
 
 static int may_alias(const T2 *t, u32 ra, s32 oa, u32 sa, int fa, u32 rb, s32 ob, u32 sb, int fb)
 {
-    if (!ra && !rb) oa &= 0x3FFFFFFF, ob &= 0x3FFFFFFF; /* the same memory at two addresses, with the cache and without it */
-    if (ra == rb) return oa < ob + (s32)sb && ob < oa + (s32)sa;
+    if (ra == rb) /* the same memory has two addresses, with the cache and without it */
+    {
+        const u32 up = (u32)ob - (u32)oa & 0x3FFFFFFFu;
+        return up < sa || 0x40000000u - up < sb;
+    }
     if (ra == N_CTX || rb == N_CTX) return 0;
     if (fa || fb) return 0; /* where a function keeps the registers of its caller nobody else writes */
     if (!ra && is_sp(t, rb)) return 0;
@@ -1300,12 +1303,15 @@ static u32 s_convDrop;                          /* traces with one of these retu
 
 static u32 conv_bit(u32 at) { return 1u << ((at >> 2 ^ at >> 7 ^ at >> 12) & 31); }
 
-/* the helpers that save registers for others end behind an access by r11 */
+/* The helpers that save registers for others end behind an access by r11. And who takes f31 out of a block of memory last of all, and not off the stack, gives a thread back all of its
+   registers for numbers: the system does that when a thread wants to calculate for the first time since another one has, and none of them belongs to the one who has called */
 static int conv_helper(const CxJit *j, u32 at)
 {
-    u32 op;
+    u32 op, a;
     if (!conv_word(j, at - 4, &op)) return 1;
-    if ((op >> 16 & 31) != 11) return 0;
+    a = op >> 16 & 31;
+    if ((op >> 21 == (50u << 5 | 31) || op >> 21 == (56u << 5 | 31)) && a != 1) return 1;
+    if (a != 11) return 0;
     op >>= 26;
     return op == 32 || op == 36 || op == 46 || op == 47 || op == 50 || op == 54 || op == 56 || op == 60;
 }
@@ -5054,6 +5060,65 @@ static T2 *s_t2;
 static T2Rec *s_rec;
 static T2Ref *s_ref;
 static u32 *s_page, s_nRec, s_nRef, s_refFree, s_refsFree, s_refPage; /* the first free one, how many there are; how far refs_sweep() is */
+static u32 s_lives[T2_RECS / 32]; /* a bit for each trace that is there: soon most of those that were ever made are not, and to look at one of them takes a fetch from memory */
+
+/* The first one that is there, from number k on. s_nRec: there is none */
+static u32 rec_next(u32 k)
+{
+    u32 w;
+    if (k >= s_nRec) return s_nRec;
+    w = s_lives[k / 32] >> k % 32;
+    if (!w)
+    {
+        k &= ~31u;
+        do
+        {
+            k += 32;
+            if (k >= s_nRec) return s_nRec;
+        } while (!(w = s_lives[k / 32]));
+    }
+    for (; !(w & 1); w >>= 1) k++;
+    return k;
+}
+
+/* ---- the time that is left ---- */
+
+#if defined(__PPU__)
+static inline u64 t2_clock(void) { u64 t; do __asm__ __volatile__("mftb %0" : "=r"(t)); while (!(u32)t); return t; } /* with a lower half of 0 the upper one may still be the old one */
+#else
+static inline u64 t2_clock(void) { return 0; }
+#endif
+
+void cx_jit_t2_time(CxJit *j, u32 us) { j->t2Until = t2_clock() + 80 * us + 1; }
+
+/* us until the field is over. A million: nobody has said that, it does not matter how long something takes */
+u32 cx_jit_t2_left_us(const CxJit *j)
+{
+    u64 now;
+    if (!j->t2Until) return 1000000;
+    now = t2_clock();
+    return j->t2Until > now && j->t2Until - now < 80 * 1000000 ? (u32)(j->t2Until - now) / 80 : 0;
+}
+
+/* What takes longer than a moment waits for a field with enough time for it, but not for ever */
+enum { STEP_ROUND, STEP_PLAN, STEP_ASK, STEPS, STEP_WAIT = 90 /* fields */, STEP_REST = 400 /* us */, STEP_SMALL = 1200 /* us: there is still time for some of the small ones */ };
+static u32 s_stepCost[STEPS] = { 2000, 2500, 3000 }, s_stepWait[STEPS]; /* us */
+static u64 s_stepAt;
+
+static int step_may(const CxJit *j, int what)
+{
+    if (cx_jit_t2_left_us(j) < s_stepCost[what] + STEP_REST && ++s_stepWait[what] < STEP_WAIT) return 0;
+    s_stepWait[what] = 0;
+    s_stepAt = t2_clock();
+    return 1;
+}
+
+static void step_did(int what)
+{
+    const u32 took = (u32)(t2_clock() - s_stepAt) / 80;
+    u32 *cost = &s_stepCost[what];
+    if (s_stepAt) *cost = took > *cost ? took : *cost - (*cost - took) / 4;
+}
 static u32 s_mainAt, s_mainEnd, s_outAt, s_outEnd; /* places for traces and for their ways out in the code memory, see t2_room() */
 enum { FM_LIST = 4096, PLAN_MOST = 6000 };
 static u16 *s_plan;                             /* heads in the order in which the game came by */
@@ -5168,6 +5233,7 @@ void cx_jit_t2_free(void)
     s_bias = NULL;
     s_ind = NULL;
     s_nRec = s_nRef = s_refFree = s_refsFree = s_refPage = 0;
+    memset(s_lives, 0, sizeof(s_lives));
 }
 
 /* ---- in which order the pieces run ----
@@ -5182,7 +5248,7 @@ enum { ASK_FIELDS = 16, ASK_DONE = 0xFFFFFFFFu, ASK_NEAR = 4096, ASK_SOON = 12, 
 #if defined(CX_PC_RUN)
 enum { ASK_LOOK = 1 << 30, ASK_PUT = 1 << 30 };
 #else
-enum { ASK_LOOK = 2000, ASK_PUT = 2000 }; /* so many in a field */
+enum { ASK_LOOK = 1000, ASK_PUT = 1000 }; /* so many at a time */
 #endif
 static struct Ask { u32 at, was, block; } *s_ask; /* in the order of the addresses */
 static u32 s_askMost, s_askAt;                    /* there is room for so many. The next one that is looked at */
@@ -5263,7 +5329,9 @@ static int ask_find(const CxJit *j)
         const u32 *w;
         if (s_asking == 1)
         {
-            const T2Rec *r = &s_rec[s_askAt];
+            const T2Rec *r;
+            if ((s_askAt = rec_next(s_askAt)) >= to) break;
+            r = &s_rec[s_askAt];
             if (!r->head || !r->head->gen || r->head->t2 != r->code) continue;
             a->block = (u32)(r->head - j->blocks);
             w = r->code + r->clock;
@@ -5365,6 +5433,7 @@ void cx_jit_first(CxJit *j, u32 *at, u64 left)
 
 int cx_jit_ask(CxJit *j, int start)
 {
+    int more;
     if (!s_t2 || !j->rtFirst || j->vmMode) return 0;
     if (start)
     {
@@ -5383,15 +5452,20 @@ int cx_jit_ask(CxJit *j, int start)
     switch (s_askStep)
     {
     case ASK_FIND:
-        if (ask_find(j)) return 1;
+        do more = s_askAt != ASK_DONE && ask_find(j); while (more && cx_jit_t2_left_us(j) > STEP_SMALL);
+        if (more) return 1;
+        s_askAt = ASK_DONE;
+        if (!step_may(j, STEP_ASK)) return 1;
         ask_all(j);
+        step_did(STEP_ASK);
         s_askStep = ASK_WAIT;
         return 1;
     case ASK_WAIT:
         if (++s_askField >= ASK_FIELDS) s_askStep = ASK_BACK;
         return 1;
     default:
-        if (ask_back(j, ASK_PUT)) return 1;
+        do more = ask_back(j, ASK_PUT); while (more && cx_jit_t2_left_us(j) > STEP_SMALL);
+        if (more) return 1;
         if (s_asking == 1) return ask_begin(j, 2);
         break;
     }
@@ -5413,7 +5487,7 @@ static u32 turn_place(u32 k)
 static u32 heads_order(const CxJit *j)
 {
     u32 k, n = 0;
-    for (k = 0; k < s_nRec; k++)
+    for (k = rec_next(0); k < s_nRec; k = rec_next(k + 1))
     {
         const CxJitBlock *b = s_rec[k].head;
         const u32 *p;
@@ -5652,6 +5726,7 @@ void cx_jit_t2_reset(CxJit *j) /* the code memory starts from the beginning */
     memset(s_page, 0, T2_PAGES * sizeof(u32));
     s_convDrop = 0;
     s_nRec = s_nRef = s_refFree = s_refsFree = s_refPage = 0;
+    memset(s_lives, 0, sizeof(s_lives));
     s_mainAt = s_mainEnd = s_outAt = s_outEnd = 0;
     ask_forget();
     path_forget(j);
@@ -5830,6 +5905,7 @@ void cx_jit_t2_drop(CxJit *j, CxJitBlock *b)
     b->t2 = NULL;
     b->entry = b->body;
     r->head = NULL;
+    s_lives[b->t2Rec / 32] &= ~(1u << b->t2Rec % 32);
     for (k = r->refs; k; k = s_ref[k - 1].more)
     {
         T2Ref *f = &s_ref[k - 1];
@@ -6174,6 +6250,7 @@ static int t2_install(T2 *t, CxJit *j, CxJitBlock *b)
     r->nInsn = (u16)t->nInsn;
     r->fifo = (u16)t->fifoBytes;
     r->refs = 0;
+    s_lives[s_nRec / 32] |= 1u << s_nRec % 32;
     s_nRec++;
     for (k = 0; k < t->nRange; k++)
     {
@@ -6235,7 +6312,7 @@ void cx_jit_t2_settle(CxJit *j)
     const u32 bits = s_convDrop;
     if (!bits) return;
     s_convDrop = 0;
-    for (u32 k = 0; k < s_nRec; k++)
+    for (u32 k = rec_next(0); k < s_nRec; k = rec_next(k + 1))
         if (s_rec[k].head && s_rec[k].conv & bits) cx_jit_t2_drop(j, s_rec[k].head);
 }
 
@@ -6246,6 +6323,7 @@ int cx_jit_t2_compile(CxJit *j, CxJitBlock *b)
     const u64 t0 = j->clock ? j->clock() : 0;
     int done = 0;
     if (!t || !t2_possible(j, b) || (g_cxT2Max && g_cxT2Stats.traces >= (u32)g_cxT2Max)) return 0;
+    if (b->special || b->idle || cx_jit_special_at(j, b->pc)) return 0; /* C or an SPE does this one, or the game waits; what was learned with an older program may say otherwise */
     g_cxT2Stats.tries++;
     t->body = (const u32 *)b->body;
     t->number = s_nRec;
@@ -7385,16 +7463,16 @@ enum { HOOKS = 256, HOOK_STUB = 16 /* words, half a line of the cache */, HOOK_L
        HOOK_COUNT = 2 /* fields in which the runs are only counted */,       HOOK_FIELDS = 8 /* who does not come by for so long does not belong to what runs now */, HOOK_MANY = 0x40000000 };
 enum { WATCH_SLOW = 9 /* the clock ticks every 40 cycles; the L2 cache takes 60 of them, the memory 450 and more */, WATCH_FIELD = 2 /* runs of a trace in a field */, WATCH_NONE = 8 /* at least so many of them */,
        WATCH_RUNS = 20 /* there is room for */, WATCH_ENOUGH = 14 /* at most */, WATCH_WIDE = 2 /* so many more or less than that is not certain yet, after all of them; after the first ones it is half of it */, WATCH_OFTEN = 20 /* percent of the runs */,
-       WATCH_LEAST = 16, WATCH_MOST = 160 /* runs in a field */, WATCH_US = 150 /* in a field for all of them, and a part of the time that is left over */, WATCH_COST = 25 /* us for a run, as long as it is not known */, WATCH_ROUNDS = 8, WATCH_FEW = 64 /* a round in which no more is found out about is the last one */, WATCH_FIRST = 3, WATCH_PART = 8 /* after so many rounds it has to be one in so many of all */,
+       WATCH_LEAST = 16, WATCH_MOST = 160 /* runs in a field */, WATCH_US = 100 /* in a field for all of them, and a part of the time that is left over */, WATCH_LITTLE = 30 /* for those that nobody misses */, WATCH_FREE = 1500 /* us: but not of these */, WATCH_LONG = 1000 /* us, and no longer than that */, WATCH_COST = 25 /* us for a run, as long as it is not known */, WATCH_ROUNDS = 8, WATCH_FEW = 64 /* a round in which no more is found out about is the last one */, WATCH_FIRST = 3, WATCH_PART = 8 /* after so many rounds it has to be one in so many of all */,
        WATCH_LATE = 24 /* so many hooks are not waited for */, WATCH_LOOKED = 200 /* looks */, WATCH_REST = 1800 /* fields */, WATCH_ON = 30 /* when a lot was found */ };
 enum { TURN_LEFT = 60 /* percent of the runs that get there */, TURN_FEW = 5 /* at least so many */, TURN_PART = 5 /* and one in so many of all */,
        TURN_SOON = 80 /* percent, for a few runs */, TURN_BOTH = 25 /* percent: a way that so many do not go is done together with the other one, if that is possible */, GOAL_GOES = 70 /* percent: the trace goes on there instead of ending */, GOAL_PART = 10 /* one in so many: its end remembers it */, GOAL_HINT = 85 };
-enum { KEEP_FIELDS = 6, KEEP_WORDS = 360000, SORT_WORDS = 40000 /* in a field */, SORT_RUNS = 4000, PICK_WORDS = 20000, PICK_RUNS = 75 /* who runs more often in a field never looks */,
+enum { KEEP_FIELDS = 6, KEEP_WORDS = 200000 /* four players write 25000 in a field */, SORT_WORDS = 10000 /* at a time, as many times as there is time in a field */, SORT_RUNS = 1000, PICK_WORDS = 10000, PICK_RUNS = 75 /* who runs more often in a field never looks */,
        PICK_GOOD = 35 /* percent of the words that have to be found, or else it is not worth it */ };
 enum { LEARN_NEW = 100 /* traces with a tape, and it is all done again */, LEARN_TIMES = 5, LEARN_TELL = 600 /* fields */, SWEEP_PAGES = 128, TAPE_FILL = 92 /* percent */, TAPE_PART = 400 /* so many traces are one */, ALL_FIT = 78 /* percent of the traces lie in the order in which they run: that is enough */,
        WATCH_SCENE = 100 /* fields without: there was a loading screen, and other traces run now */,
        WIDE_SPARE = 2000 /* us left over in a field: there is time to watch what the looks have not seen */, WIDE_PART = 2 /* of what comes by in every so many fields at least */,
-       WIDE_ROUNDS = 2 /* the second one is for those that go another way since the first one */ };
+       WIDE_ROUNDS = 2 /* the second one is for those that go another way since the first one */, WIDE_POOR = 300 /* fields without WATCH_FREE: then there is no time for that */ };
 
 struct Hook
 {
@@ -7415,10 +7493,12 @@ static struct Learn
     WatchPath (*path)[WATCH_RUNS]; /* and where its runs went */
     u32 used, quota, each;     /* runs in this field, how many there may be, and of one trace */
     u32 left;                  /* us that are left over in a field, over some of them: many games do all their work in every other one, and that is the one to be watched */
+    u32 least, before;         /* and in those two fields after each other that had the least of it lately; in the last one */
     u32 turned, turns;         /* traces that will go another way: they are to be made; all so far */
     u32 dice;
-    int planned, early; /* early: in this round it was not certain yet that the game goes on like that */
+    int planned, turning, early; /* turning: those that go another way are being made. early: in this round it was not certain yet that the game goes on like that */
     u32 wide, wides;    /* this round is for those that no look has seen; so many of them since the scene began */
+    u32 poor;           /* fields in a row of such a round that had hardly any time left */
     u16 *todo;
     u32 nTodo, atTodo, round, told, toldRound, fresh, found, tries; /* found: told in the last pass */
     u32 times, rest, tell;     /* so often all of it was done; fields */
@@ -7432,11 +7512,6 @@ static struct Learn
     u32 runs, insns, loads, slow, fields, lost; /* insns: of these runs; lost: runs of traces that were given up again */
     u64 tRun, tField;
 } s_learn;
-#if defined(__PPU__)
-static inline u64 tape_clock(void) { u64 t; __asm__ __volatile__("mftb %0" : "=r"(t)); return t; }
-#else
-static inline u64 tape_clock(void) { return 0; }
-#endif
 #if defined(__GNUC__)
 #define WATCH_ALONE __attribute__((noinline))
 #else
@@ -7490,7 +7565,7 @@ static void learn_forget(CxJit *j)
     Learn *l = &s_learn;
     memset(l->hook, 0, sizeof(l->hook));
     l->stubs = l->nTodo = l->atTodo = l->round = l->turned = l->wide = l->wides = 0; /* s_ways knows the rest */
-    l->planned = 0;
+    l->planned = l->turning = 0;
     l->all = 0;
     pick_free();
     if (l->phase > LEARN_WATCH && l->phase < LEARN_DONE) l->phase = LEARN_WATCH; /* what is known by then is known */
@@ -7579,20 +7654,15 @@ static void watch_list(Learn *l, int wide)
     const int all = wide || s_looked < WATCH_LOOKED; /* or nobody looks */
     u32 n[256], k, at = 0;
     memset(n, 0, sizeof(n));
-    for (k = 0; k < s_nRec; k++)
+    for (k = rec_next(0); k < s_nRec; k = rec_next(k + 1))
         if (!s_rec[k].told && !s_rec[k].turn && !s_rec[k].hook && rec_lives(&s_rec[k]) && s_rec[k].head->gen) n[s_rec[k].seen]++;
     if (all) n[1] += n[0];
-    for (k = 256; k-- > 1;)
-    {
-        const u32 here = n[k];
-        n[k] = at;
-        at += here;
-    }
-    for (k = s_nRec; k-- > 0;) /* what has been made just now runs now */
+    for (k = 256; k-- > 1;) n[k] = at += n[k];
+    for (k = rec_next(0); k < s_nRec; k = rec_next(k + 1)) /* what has been made just now runs now, so it stands in front of the others */
     {
         T2Rec *r = &s_rec[k];
         const u32 seen = all && !r->seen ? 1 : r->seen;
-        if (seen && !r->told && !r->turn && !r->hook && rec_lives(r) && r->head->gen) l->todo[n[seen]++] = (u16)k;
+        if (seen && !r->told && !r->turn && !r->hook && rec_lives(r) && r->head->gen) l->todo[--n[seen]] = (u16)k;
         r->seen >>= 1;
     }
     l->nTodo = at;
@@ -8332,7 +8402,7 @@ int cx_jit_tape_hit(CxJit *j, const CxJitBlock *b)
     k = (u32)(h - l->hook);
     *hook_left(j, k) = hook_dice(2 * h->gap);
     if (l->used >= 2 * l->quota || h->runs >= WATCH_RUNS) return 0;
-    t0 = tape_clock();
+    t0 = t2_clock();
     l->used++;
     l->runs++;
     path = &l->path[k][h->runs++];
@@ -8354,7 +8424,7 @@ int cx_jit_tape_hit(CxJit *j, const CxJitBlock *b)
             if (turn ? known < T2_INSN || watch_enough(wait, h->runs, T2_INSN) : enough) watch_told(j, h, turn, ways, goals, turn ? wait : l->wait[k], known);
         }
     }
-    l->tRun += tape_clock() - t0;
+    l->tRun += t2_clock() - t0;
     return 1;
 }
 
@@ -8378,10 +8448,10 @@ static u32 tape_plan(const CxJit *j, int want)
     u32 k, n = 0;
     s_tapeWant = want;
     s_planN = s_planAt = 0;
-    for (k = 0; k < s_nRec && !n; k++) n = (u32)tape_again(j, &s_rec[k]);
+    for (k = rec_next(0); k < s_nRec && !n; k = rec_next(k + 1)) n = (u32)tape_again(j, &s_rec[k]);
     if (!n) return 0;
     heads_order(j);
-    for (k = 0; k < s_nRec; k++)
+    for (k = rec_next(0); k < s_nRec; k = rec_next(k + 1))
     {
         const u32 *p;
         if (tape_again(j, &s_rec[k]) && (p = head_at(s_rec[k].pc, 0)) != NULL && s_planN < 1u << HEAD_BITS) s_plan[s_planN++] = (u16)(p - s_head);
@@ -8406,7 +8476,7 @@ static int tape_room(const CxJit *j, int all)
 {
     const u32 fill = cx_jit_fill(j);
     u32 k, n = 0;
-    for (k = 0; k < s_nRec; k++)
+    for (k = rec_next(0); k < s_nRec; k = rec_next(k + 1))
         if (rec_lives(&s_rec[k]))
         {
             const int tape = s_rec[k].told & 2 || s_rec[k].tape != TAPE_NONE;
@@ -8428,8 +8498,15 @@ static int tape_looks(void)
 static int tape_poor(const Learn *l)
 {
     u32 k, n = 0;
-    for (k = 0; k < s_nRec; k++) n += rec_lives(&s_rec[k]) && s_rec[k].told & 2;
+    for (k = rec_next(0); k < s_nRec; k = rec_next(k + 1)) n += rec_lives(&s_rec[k]) && s_rec[k].told & 2;
     return !tape_looks() || (l->fresh >= LEARN_NEW && 4 * l->fresh >= n);
+}
+
+/* So many of the plan now, or when the field is over and there is time for them */
+static void tape_some(CxJit *j, u32 most)
+{
+    if (j->t2Later) j->t2Soon = most;
+    else j->t2Ahead = most;
 }
 
 /* 1: still at it */
@@ -8438,16 +8515,18 @@ static int tape_make(CxJit *j, Learn *l, int want, u32 most)
     j->tapeLog = want == TAPE_LOG;
     if (!l->planned || !s_planTape) /* or somebody else has made a plan meanwhile */
     {
-        if (l->tries++ < 4 && tape_plan(j, want))
+        if (!step_may(j, STEP_PLAN)) return 1;
+        l->planned = l->tries++ < 4 && tape_plan(j, want);
+        step_did(STEP_PLAN);
+        if (l->planned)
         {
-            l->planned = 1;
-            j->t2Ahead = most;
+            tape_some(j, most);
             return 1;
         }
     }
     else if (cx_jit_t2_left())
     {
-        j->t2Ahead = most;
+        tape_some(j, most);
         return 1;
     }
     else
@@ -8463,6 +8542,15 @@ static int tape_make(CxJit *j, Learn *l, int want, u32 most)
 }
 
 /* ---- what is written in some fields ---- */
+
+static int keep_memory(Learn *l)
+{
+    if (!s_pick.word) s_pick.word = (u32 *)malloc(KEEP_WORDS * sizeof(u32));
+    if (!l->count) l->count = (u16 *)calloc(T2_RECS, sizeof(u16));
+    if (s_pick.word && l->count) return 1;
+    pick_free();
+    return 0;
+}
 
 static u32 tape_pos(const CxJit *j) { return (j->tapeAt - (u32)(uintptr_t)s_tape.ring) & (TAPE_RING - 1); }
 
@@ -8498,6 +8586,7 @@ static int sort_more(CxJit *j, Learn *l)
         for (; l->at2 < end; l->at2++)
             if (p->word[l->at2] < T2_RECS && l->count[p->word[l->at2]] < 0xFFFF) l->count[p->word[l->at2]]++;
         if (end < l->kept) return 1;
+        for (k = s_nRec; k < T2_RECS; k++) l->count[k] = 0; /* what was on the tape before the last flush */
         for (k = 0; k < s_nRec; k++)
         {
             if (l->count[k] > PICK_RUNS * KEEP_FIELDS) l->count[k] = 0;
@@ -8606,13 +8695,16 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
 {
     Learn *l = &s_learn;
     const int hurry = spare >= 1000000;
-    const u32 most = hurry ? 400 : (l->times > 1 ? 1 : 3) + min2(spare / 600, 10u); /* traces in a field, up to 0.45 ms each; the first time it is worth it even if there is no time left */
+    const u32 most = hurry || j->t2Later ? 400 : (l->times > 1 ? 1 : 3) + min2(spare / 600, 10u); /* traces in a field, up to 0.45 ms each; the first time it is worth it even if there is no time left */
     u32 k, hooks = 0;
-    int soon;
-    const u64 t0 = tape_clock();
+    int soon, more;
+    const u64 t0 = t2_clock();
     if (!s_t2 || !j->tape || j->path != 5 || !j->tapeLearn || j->vmMode || !j->rtTapeHook) return LEARN_OFF;
     l->fields++;
     l->left = hurry ? spare : (7 * l->left + spare) / 8;
+    k = (spare + l->before) / 2;
+    l->before = spare;
+    l->least = k <= l->least ? k : l->least + (k - l->least) / 64 + 1;
     l->used = l->quota = 0;
     if (l->phase > LEARN_OFF && l->phase < LEARN_DONE) refs_sweep(SWEEP_PAGES);
     if (!calm) l->still++;
@@ -8646,12 +8738,14 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
         }
 #endif
         l->field++;
-        l->quota = hurry ? 1 << 20 : min2((u32)WATCH_MOST, 80 * ((l->wide ? 0 : TUNE(8, WATCH_US)) + (TUNE(10, 0) ? spare : l->left) / 2) / (l->runs > 200 && l->tRun ? (u32)(l->tRun / l->runs) : 80 * WATCH_COST));
+        l->poor = l->wide && l->least <= WATCH_FREE ? l->poor + 1 : 0;
+        k = min2((l->wide ? WATCH_LITTLE : TUNE(8, WATCH_US)) + (l->least > WATCH_FREE ? (l->least - WATCH_FREE) / 2 : 0), (u32)WATCH_LONG);
+        l->quota = hurry ? 1 << 20 : max2(1u, min2((u32)WATCH_MOST, 80 * k / (l->runs > 200 && l->tRun ? (u32)(l->tRun / l->runs) : 80 * WATCH_COST))); /* a run can take longer than WATCH_LITTLE */
         l->each = hurry ? 16 : TUNE(0, WATCH_FIELD);
 #if defined(CX_PC_RUN) || defined(CX_TAPE_TUNE)
         if (g_cxTapeMost) l->quota = g_cxTapeMost;
 #endif
-        if (l->wide && l->left < WIDE_SPARE / 4) /* no time for that any longer */
+        if (l->wide && (l->left < WIDE_SPARE / 4 || l->poor > WIDE_POOR)) /* no time for that any longer */
         {
             l->atTodo = l->nTodo;
             for (k = 0; k < HOOKS; k++)
@@ -8660,16 +8754,28 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
         hooks = hooks_field(j);
         if (l->fields % 300 == 0) CX_INFO("[tape] %u fields: %u runs %u us, %u insns; fields %u us; %u known, %u in hooks, %u of %u left", l->fields, l->runs, (u32)(l->tRun / 80), l->insns, (u32)(l->tField / 80), l->told, hooks, l->nTodo - l->atTodo, l->nTodo);
         if (hooks > WATCH_LATE || l->atTodo < l->nTodo) break;
+        if (l->turning)
+        {
+            if (tape_make(j, l, TAPE_TURN, most)) break;
+            l->turning = l->turned = 0;
+        }
+        if (!step_may(j, STEP_ROUND)) break;
         l->early |= calm < 0;
         soon = calm > 0 && !l->times && l->fresh >= LEARN_NEW && tape_poor(l); /* the first time what is known by then is put to use at once, the others come later */
-        if (l->turned && !soon && (l->planned || tape_room(j, 0)) && tape_make(j, l, TAPE_TURN, most)) break;
+        l->turning = l->turned && !soon && tape_room(j, 0);
         l->turned = 0;
+        if (l->turning)
+        {
+            step_did(STEP_ROUND);
+            break;
+        }
         k = l->told;
         if (!soon && l->round < WATCH_ROUNDS && (!l->round || (calm > 0 && l->early) || k - l->toldRound >= (l->round < WATCH_FIRST ? (u32)WATCH_FEW : max2(WATCH_FEW, k / WATCH_PART))))
         {
             l->early = calm < 0;
             l->toldRound = k;
             watch_list(l, 0);
+            step_did(STEP_ROUND);
             l->wide = 0;
             l->round++;
             CX_INFO("[tape] round %u: %u traces to watch; %u are known, %u of them with loads that wait, %u times one goes another way, after %u runs (%u for nothing, %u us) in %u fields", l->round, l->nTodo, l->told, l->fresh, l->turns, l->runs, l->lost, (u32)(l->tRun / 80), l->fields);
@@ -8678,6 +8784,7 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
         if (!soon && calm > 0 && l->wides < (l->turns ? WIDE_ROUNDS : 1) && l->left >= TUNE(9, WIDE_SPARE) && tape_looks())
         {
             watch_list(l, 1);
+            step_did(STEP_ROUND);
             l->wide = 1;
             l->wides++;
             CX_INFO("[tape] %u us are left over: %u more traces to watch; %u are known, %u of them with loads that wait, after %u runs in %u fields", l->left, l->nTodo, l->told, l->fresh, l->runs, l->fields);
@@ -8696,18 +8803,23 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
         l->want = TAPE_GOES;
         l->all = !l->times && l->fresh >= LEARN_NEW && s_turnOk && ask_fit(0) < TUNE(6, ALL_FIT) && tape_room(j, 2) ? s_nRec : 0;
         l->phase = !l->fresh ? LEARN_DONE : l->times < LEARN_TIMES && tape_poor(l) && tape_room(j, 1) ? LEARN_NUMBERS : tape_looks() && tape_room(j, 0) ? LEARN_LAST : LEARN_DONE;
+        step_did(STEP_ROUND);
         break;
     case LEARN_NUMBERS:
-        if (calm <= 0 || tape_make(j, l, TAPE_LOG, most)) break;
+        if (calm <= 0) break;
+        if (!keep_memory(l)) /* then nobody can choose who looks: only what is new is made */
+        {
+            CX_INFO("[tape] no memory");
+            l->phase = LEARN_LAST;
+            break;
+        }
+        if (tape_make(j, l, TAPE_LOG, most)) break;
         l->fresh = l->kept = l->step = 0;
         l->times++;
-        l->phase = LEARN_LAST;
+        l->phase = LEARN_KEEP;
+        if (s_tape.ring) break;
         pick_free();
-        if (!s_tape.ring) break;
-        s_pick.word = (u32 *)malloc(KEEP_WORDS * sizeof(u32));
-        l->count = (u16 *)calloc(T2_RECS, sizeof(u16));
-        if (s_pick.word && l->count) l->phase = LEARN_KEEP;
-        else CX_WARN("[tape] no memory");
+        l->phase = LEARN_LAST;
         break;
     case LEARN_KEEP:
         if (calm <= 0) l->kept = l->step = 0; /* that would be something else */
@@ -8719,17 +8831,20 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
         }
         break;
     case LEARN_SORT:
-        switch (sort_more(j, l))
+        do more = sort_more(j, l); while (more == 1 && cx_jit_t2_left_us(j) > STEP_SMALL);
+        switch (more)
         {
         case 0: l->phase = LEARN_PICK; break;
         case 1: break;
         default:
             CX_INFO("[tape] nothing to choose from in %u words", l->kept);
+            pick_free();
             l->phase = LEARN_LAST;
         }
         break;
     case LEARN_PICK:
-        if (pick_more(&s_pick, PICK_WORDS)) break;
+        do more = pick_more(&s_pick, PICK_WORDS); while (more && cx_jit_t2_left_us(j) > STEP_SMALL);
+        if (more) break;
         l->want = pick_done(j) ? TAPE_GOES : TAPE_NONE;
         pick_free();
         l->phase = LEARN_LAST;
@@ -8759,7 +8874,7 @@ int cx_jit_tape_learn(CxJit *j, int calm, u32 spare)
         }
         break;
     }
-    l->tField += tape_clock() - t0;
+    l->tField += t2_clock() - t0;
     return (int)l->phase;
 }
 

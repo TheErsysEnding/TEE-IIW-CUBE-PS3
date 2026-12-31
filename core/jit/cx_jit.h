@@ -497,6 +497,11 @@ struct CxJit
     CX_ALIGN(8) u8 gatherBuf[CX_JIT_GATHER_MAX + CX_JIT_GATHER_SLACK];
 #endif
     int lazyStubs;      /* 1: the slow path of an access without a check is made when it is needed */
+#if CX_JIT_WIDE
+    int t2Later;        /* 1: a trace the game has been found at often enough is made when the field is over, see cx_jit_t2_spend(). 0: at once */
+    u32 t2Soon;         /* so many of the plan then, if there is time for them */
+    u64 t2Until;        /* until then, by the clock of the processor. 0: nobody has said it */
+#endif
 };
 
 #if CX_JIT_WIDE

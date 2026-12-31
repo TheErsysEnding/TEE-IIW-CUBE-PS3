@@ -33,6 +33,9 @@ static u32 s_pages = CX_RAM_ALLOC >> 12, s_lines = CX_RAM_ALLOC >> 5;
 static u32 hash_of(u32 pc) { return ((pc >> 2) ^ (pc >> 18)) & (CX_JIT_HASH_SIZE - 1); }
 
 enum { SLOW_HASH = 1 << 18 }; /* entries, a power of two and at least twice as many as there can be maps */
+#if CX_JIT_WIDE
+static u32 s_waits, s_waitAt; /* so many places whose trace is made when the field is over, see t2_wait(), and the first of them */
+#endif
 static const char *s_flushWhy;
 static u32 s_flushLogged;
 
@@ -67,6 +70,9 @@ void cx_jit_reset(CxJit *j)
     s_flushWhy = NULL;
 #if CX_JIT_WIDE
     cx_jit_t2_note(j);
+#endif
+#if CX_JIT_WIDE
+    s_waits = 0;
 #endif
     memset(j->hash, 0, sizeof(j->hash));
     memset(j->pageHead, 0, s_pages * sizeof(CxJitBlock *));
@@ -3141,27 +3147,37 @@ static void t2_tick_off(CxJit *j, CxGekko *c)
     cx_sched_set(&c->sched, CX_EV_STOP, c->sched.when[CX_EV_STOP]);
 }
 
-/* In a loading screen: some of the traces that are known from before, in the order in which the game came by the last time. The compiler looks at the
-   registers, so it gets those it saw then */
-static void t2_ahead(CxJit *j, CxGekko *c)
+/* The registers that the compiler of the traces looks at */
+struct T2Regs { u32 gpr[32], gqr[8], lr, msr; u64 fp[64]; };
+static void regs_get(const CxGekko *c, T2Regs *r)
 {
-    static struct { u32 gpr[32], gqr[8], lr, msr; u64 fp[64]; } was;
+    memcpy(r->gpr, c->gpr, sizeof(r->gpr));
+    memcpy(r->gqr, &c->spr[CX_SPR_GQR0], sizeof(r->gqr));
+    memcpy(r->fp, c->ps0, sizeof(r->fp));
+    r->lr = c->lr;
+    r->msr = c->msr;
+}
+static void regs_put(CxGekko *c, const T2Regs *r)
+{
+    memcpy(c->gpr, r->gpr, sizeof(r->gpr));
+    memcpy(&c->spr[CX_SPR_GQR0], r->gqr, sizeof(r->gqr));
+    memcpy(c->ps0, r->fp, sizeof(r->fp));
+    c->lr = r->lr;
+    c->msr = r->msr;
+}
+
+/* One of the traces that are known from before, in the order in which the game came by the last time. The compiler gets the registers it saw then. 0: there are no more, or there is no room */
+static int t2_planned(CxJit *j, CxGekko *c)
+{
     const u32 full = g_cxT2Stats.full;
-    const u64 t0 = now(j);
     u32 pc, phys;
-    memcpy(was.gpr, c->gpr, sizeof(was.gpr));
-    memcpy(was.gqr, &c->spr[CX_SPR_GQR0], sizeof(was.gqr));
-    memcpy(was.fp, c->ps0, sizeof(was.fp));
-    was.lr = c->lr;
-    was.msr = c->msr;
-    while (j->t2Ahead && (pc = cx_jit_t2_next(j)) != 0)
+    while ((pc = cx_jit_t2_next(j)) != 0)
     {
         CxJitBlock *b;
         if (cx_gekko_translate(c, pc, 0, 0, &phys) || phys != (pc & 0x3FFFFFFFu)) continue;
         b = lookup(j, pc, phys, 0);
         if (b && cx_jit_tape_again(j, b)) cx_jit_t2_drop(j, b);
         if (b && (b->t2 || b->t2Hits == T2_HITS_NEVER)) continue;
-        j->t2Ahead--;
         if (!b) b = cx_jit_compile(j, pc, phys);
         if (b)
         {
@@ -3169,18 +3185,113 @@ static void t2_ahead(CxJit *j, CxGekko *c)
             if (cx_jit_t2_compile(j, b) > 0) g_cxT2Stats.ahead++;
             else b->t2Hits = (u8)(g_cxT2Hits - 1); /* perhaps when the game is there */
         }
-        if (!b || full != g_cxT2Stats.full) /* no room for more */
+        if (b && full == g_cxT2Stats.full) return 1;
+        cx_jit_t2_stop(); /* no room for more */
+        break;
+    }
+    return 0;
+}
+
+/* In a loading screen: some of them, no matter how long it takes */
+static void t2_ahead(CxJit *j, CxGekko *c)
+{
+    static T2Regs was;
+    const u64 t0 = now(j);
+    regs_get(c, &was);
+    for (; j->t2Ahead && t2_planned(j, c); j->t2Ahead--) {}
+    j->t2Ahead = 0;
+    regs_put(c, &was);
+    if (j->clock) j->stats.ticksCompile += j->clock() - t0;
+}
+
+/* Where the game has been found often enough, while there was no time to make the trace: with the registers it had there */
+enum { T2_WAITS = 32 };
+static T2Regs s_waitRegs[T2_WAITS];
+static u32 s_waitPc[T2_WAITS]; /* apart from those: every look at the game goes through them */
+
+static int t2_waits(const CxJit *j, u32 pc)
+{
+    u32 k;
+    if (!j->t2Later) return 0;
+    for (k = 0; k < s_waits; k++)
+        if (s_waitPc[(s_waitAt + k) % T2_WAITS] == pc) return 1;
+    return 0;
+}
+
+static void t2_wait(const CxGekko *c, u32 pc)
+{
+    const u32 k = (s_waitAt + s_waits++) % T2_WAITS;
+    s_waitPc[k] = pc;
+    regs_get(c, &s_waitRegs[k]);
+}
+
+/* The first one that waits */
+static void t2_waited(CxJit *j, CxGekko *c)
+{
+    CxJitBlock *b;
+    u32 phys;
+    const u32 full = g_cxT2Stats.full, pc = s_waitPc[s_waitAt];
+    int done;
+    regs_put(c, &s_waitRegs[s_waitAt]);
+    s_waitAt = (s_waitAt + 1) % T2_WAITS;
+    s_waits--;
+    if ((c->msr & (CX_MSR_IR | CX_MSR_DR)) != (CX_MSR_IR | CX_MSR_DR) || cx_gekko_translate(c, pc, 0, 0, &phys)) return;
+    b = lookup(j, pc, phys, 0);
+    if (!b || !b->gen || b->t2 || b->t2Hits == T2_HITS_NEVER) return;
+    done = cx_jit_t2_compile(j, b);
+    if (done > 0) return;
+    if (done < 0) /* not enough is known of its way yet */
+    {
+        if (b->t2Hits < T2_HITS_NEVER - 1) b->t2Hits++;
+        return;
+    }
+    b->t2Hits = T2_HITS_NEVER;
+    if (full == g_cxT2Stats.full) cx_jit_t2_forget(b->pc); /* no room: after the next flush there is */
+}
+
+void cx_jit_t2_spend(CxJit *j, u32 least)
+{
+    enum { REST_US = 700 /* the next field is not to wait for the last one of them */, USUAL_US = 450, LONG_US = 900, HUNGRY = 8 };
+    static T2Regs was;
+    static u32 s_us = USUAL_US;    /* one of them takes so long; the longest one lately. Up to LONG_US: a rare one, or the disk in the middle of it, must not keep all the others away */
+    static u32 turn;               /* one that waits, one of the plan */
+    static u32 hungry;             /* so many fields in a row with some time left in which none was made */
+    CxGekko *c = &j->sys->cpu;
+    const u32 full = cx_jit_ctx(j, c);
+    const u64 t0 = now(j);
+    u32 left;
+    if ((!s_waits && !j->t2Soon) || j->flushReq || j->t2PlanReq || !(full >> 1 & full & 1) || full != j->quickGen || full != j->fullGen) return; /* the field after this one */
+    if (least > 1 && !s_waits) least = 1;
+    regs_get(c, &was);
+    left = cx_jit_t2_left_us(j);
+    if (!least && left > USUAL_US && ++hungry > HUNGRY) least = 1;
+    while (s_waits || j->t2Soon)
+    {
+        const u32 before = left;
+        if (left < s_us + REST_US && !least) break;
+        hungry = 0;
+        if (j->t2Soon && (!s_waits || (++turn & 1)))
         {
-            cx_jit_t2_stop();
-            break;
+            if (!t2_planned(j, c))
+            {
+                j->t2Soon = 0;
+                left = cx_jit_t2_left_us(j);
+                continue;
+            }
+            j->t2Soon--;
+        }
+        else t2_waited(j, c);
+        if (least) least--;
+        left = cx_jit_t2_left_us(j);
+        if (before > left)
+        {
+            const u32 took = before - left < LONG_US ? before - left : (u32)LONG_US;
+            s_us = took > s_us ? took : s_us - (s_us - took) / 8;
         }
     }
-    j->t2Ahead = 0;
-    memcpy(c->gpr, was.gpr, sizeof(was.gpr));
-    memcpy(&c->spr[CX_SPR_GQR0], was.gqr, sizeof(was.gqr));
-    memcpy(c->ps0, was.fp, sizeof(was.fp));
-    c->lr = was.lr;
-    c->msr = was.msr;
+    if (hungry && s_us > USUAL_US) s_us -= (s_us - USUAL_US + 15) / 16;
+    j->t2Soon = 0;
+    regs_put(c, &was);
     if (j->clock) j->stats.ticksCompile += j->clock() - t0;
 }
 
@@ -3213,7 +3324,7 @@ static int t2_glance(CxJit *j)
     const CxJitBlock *b = j->t2Every ? cx_jit_t2_find(j, j->sys->cpu.pc) : NULL;
     if (!b) return 0;
     if (b->special || b->idle) g_cxT2Stats.looks[4]++;
-    else if (b->t2 || b->t2Hits == T2_HITS_NEVER)
+    else if (b->t2 || b->t2Hits == T2_HITS_NEVER || t2_waits(j, b->pc))
     {
         g_cxT2Stats.looks[b->t2 ? 2 : 3]++;
         if (b->t2) cx_jit_t2_seen(b);
@@ -3575,12 +3686,21 @@ void cx_jit_run_one(CxSystem *sys)
 #endif
     if (due)
     {
-        const u32 what = c->pc != pc0 ? 1 : b->t2 ? 2 : b->t2Hits == T2_HITS_NEVER ? 3 : b->special || b->idle ? 4 : (full & 3) != 3 ? 5 : 0;
+        const u32 what = c->pc != pc0 ? 1 : b->t2 ? 2 : b->t2Hits == T2_HITS_NEVER || t2_waits(j, pc0) ? 3 : b->special || b->idle ? 4 : (full & 3) != 3 ? 5 : 0;
         g_cxT2Stats.looks[what]++;
         if (!what || what == 2 || what == 3) t2_found(j, !what); /* the others say nothing about what is known: the game waits, or an interrupt has come */
         if (!what)
         {
-            if (b->t2Hits + 1 >= g_cxT2Hits && c->cycles >= j->t2NextAt)
+            if (j->t2Later)
+            {
+                if (b->t2Hits + 1 >= g_cxT2Hits && s_waits < T2_WAITS)
+                {
+                    t2_wait(c, pc0);
+                    t2_sample(j, c, (u32)g_cxT2Sample); /* the way of the game from here on */
+                    return;
+                }
+            }
+            else if (b->t2Hits + 1 >= g_cxT2Hits && c->cycles >= j->t2NextAt)
             {
                 const u32 noRoom = g_cxT2Stats.full;
                 const u64 was = j->stats.flushes;

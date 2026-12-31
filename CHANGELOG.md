@@ -1,5 +1,15 @@
 # Changes
 
+## V0.1.4.1 (not released yet, see [HOTFIX-V0.1.4.1.md](HOTFIX-V0.1.4.1.md))
+
+- Sound: no more ticking. It came three times a second from the second game on that was played without leaving the
+  emulator in between.
+- Sound: the pitch does not drop any more when a game cannot keep up for a moment.
+- Games run smoother while the emulator still learns them, above all when they are started for the first time after an
+  update. It learns in the time that is left at the end of a picture now, not in the middle of it.
+- START+SELECT does not end a game any more when there is no memory for the pause menu, for example in Mario Kart Wii.
+- Some rare faults of the recompiler.
+
 ## V0.1.4 (30 December 2026)
 
 - Super Mario Galaxy goes on after the first galaxy: Pull Stars work, and so does everything else for which the game

@@ -10,7 +10,7 @@ format and what you see.
 |---|---|---|---|
 | Mario Kart Wii | Europe | Playable | One and two players 60 FPS, four players 30 FPS, as on a Wii. In the first race on a course busy scenes are slower, later not. No online play. |
 | New Super Mario Bros. Wii | USA | Playable | 60 FPS. A few pictures are missing while a level loads. |
-| Super Mario Galaxy | Europe | Runs | Tested from the start of the game through the whole first galaxy and the observatory to the second galaxy: 60 FPS nearly all the time. It needs V0.1.4. What comes after that has not been tested. |
+| Super Mario Galaxy | Europe | Runs | Tested from the start of the game through the whole first galaxy and the observatory to the second galaxy: 60 FPS nearly all the time. It needs V0.1.4 or newer. What comes after that has not been tested. |
 
 ## GameCube
 

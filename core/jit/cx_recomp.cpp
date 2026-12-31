@@ -1,5 +1,6 @@
 // HarissaCube - GameCube and Wii emulator for the Xbox 360
 // Copyright (C) 2026 Mohamed Aymen
+// Changed for the PS3 in December 2026 by TheErsysEnding (TEE IIW CUBE)
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cx_recomp_rt.h"
 #include "cx_jit_internal.h"
@@ -91,6 +92,7 @@ const void *cx_rc_match(CxJit *j, const u8 *ram, u32 phys, u32 pc)
 }
 
 enum { CHK_GP = 1 << 20 };
+static u8 *s_chkSeq; /* 1 MB that nobody else needs */
 static u8 *s_chkRam, *s_chkRamC, *s_chkGp;
 static CxGekko s_chkCpu, s_chkCpuC;
 static u32 s_chkLen, s_chkN, s_chkReports, s_chkWp, s_chkGc;
@@ -103,7 +105,8 @@ static void check_start(CxRcCtx *x)
         s_chkRam = (u8 *)malloc(CX_RAM_SIZE);
         s_chkRamC = (u8 *)malloc(CX_RAM_SIZE);
         s_chkGp = (u8 *)malloc(CHK_GP + 64);
-        if (!s_chkRam || !s_chkRamC || !s_chkGp) return;
+        s_chkSeq = (u8 *)malloc(CHK_GP + 256);
+        if (!s_chkRam || !s_chkRamC || !s_chkGp || !s_chkSeq) return;
     }
     if (c->exceptions) return;
     drain(x);
@@ -154,7 +157,7 @@ static void check_end(CxRcCtx *x, u32 gprMask, u32 fprMask)
         const CxSystem *sy = x->sys;
         u32 base = sy->pi.fifoBase & 0x01FFFFE0u, end = sy->pi.fifoEnd & 0x01FFFFE0u;
         u32 wp0 = s_chkWp & 0x01FFFFE0u, wp1 = sy->pi.fifoWp & 0x01FFFFE0u, m = 0, skip = s_chkGc;
-        static u8 seq[CHK_GP + 256];
+        u8 *const seq = s_chkSeq;
         while (wp0 != wp1 && m < CHK_GP)
         {
             seq[m++] = x->ram[wp0++];

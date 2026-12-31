@@ -217,8 +217,10 @@ static struct
     u32 taped;                      /* so often the long pieces have been made anew because of the loads that wait for the memory */
     u32 anew;                       /* so many had been made ahead of time or anew when the order was asked for */
     u32 leastKb;                    /* memory that was free at least while the game ran, 0: not looked at yet */
+    u32 easy;                       /* us that are left over in a field, over some of them */
 } s_look;
 static u32 make_ahead(CxSystem *sys, u32 us);
+static u32 learn_more(CxSystem *sys);
 #endif
 static std::string s_startError;   /* why a game did not start */
 
@@ -316,6 +318,7 @@ static void stop_game(void)
     come_first(0);
     log_hold(0);
     ps3_pad_sensors(0);
+    ps3_audio_hush();
     if (s_sys)
     {
         ps3_draw_stop(s_sys);
@@ -350,6 +353,7 @@ static void stop_game(void)
 #endif
     if (s_inGame) CX_INFO("[show] %u pictures in %u fields, %u fields in step with the screen; a picture is ready %u us after its field began, %u had to wait for the one before, %u were left out",
                           s_pictures, (u32)s_emuFrames, s_inStep, s_lead, s_queued, s_leftOut);
+    if (s_inGame) ps3_audio_tell();
     s_inGame = 0;
 }
 
@@ -485,10 +489,12 @@ static void limit_speed(CxSystem *sys, u64 now)
         s_pace.limitCycles = sys->cpu.cycles;
         if (s_step.due) s_step.due = s_pace.limitUs;
     }
-    else if (ahead > 1000)
 #if CX_JIT_WIDE
+    ahead = learn_more(sys);
+    if (ahead > 300)
         usleep(make_ahead(sys, (u32)ahead));
 #else
+    else if (ahead > 1000)
         usleep((u32)ahead);
 #endif
     s_step.began = now_us();
@@ -650,9 +656,7 @@ static void look_at_game(CxSystem *sys)
            AHEAD = 16,              /* long pieces in a field, 0.3 ms each: a loading screen gets longer by a second, but what comes after it does not have to wait for them */
            START_FIELDS = 300, START_LAST = 600, START_BLOCKS = 10000, QUIET_US = 8000, SAVE_FIELDS = 3 * 60 * 60,
            CALM_LOOKS = 20,         /* 10 s after a loading screen a game does what it is going to do for a while */
-           WATCH_LOOKS = 5,         /* what waits for the memory is looked for sooner than that */
-           ORDER_RAN = 2000, ORDER_FIT = 78, ORDERS = 3, /* fewer pieces than that are not worth it, and not if so many % lie as they run */
-           ORDER_NEW = 500 };       /* long pieces made anew */
+           ORDERS = 3 };
     CxJit *j = sys->jit;
     const u32 pieces = 3 + s_look.spare / 800; /* a long piece that nobody knows yet is made when the game is there: many while there is time to spare, a few when there is none */
     u64 disc;
@@ -679,19 +683,6 @@ static void look_at_game(CxSystem *sys)
             if (g_cxT2Stats.ahead != s_look.made) CX_INFO("[ps3] %u long pieces made ahead of time, the code memory is %u %% full", (u32)g_cxT2Stats.ahead - s_look.made, cx_jit_fill(j));
             s_look.made = (u32)g_cxT2Stats.ahead;
         }
-    }
-    if (s_look.asking && !(s_look.asking = cx_jit_ask(j, 0)))
-    {
-        u32 fit;
-        const u32 ran = cx_jit_asked(&fit);
-        s_look.order = ran >= ORDER_RAN && fit < ORDER_FIT;
-        if (ran) CX_INFO("[ps3] field %u: %u pieces run all the time, %u %% of them lie in that order", (u32)s_emuFrames, ran, fit);
-    }
-    cx_jit_tape_learn(j, s_look.asking || s_look.plan || !s_look.works || s_look.calm < WATCH_LOOKS ? 0 : s_look.asked ? 1 : -1, s_look.spare);
-    if (cx_jit_tape_times() > s_look.taped)
-    {
-        s_look.taped = cx_jit_tape_times();
-        if ((u32)g_cxT2Stats.ahead - s_look.anew >= ORDER_NEW) s_look.order = s_look.again = 1; /* they lie behind all the others, and some go another way now */
     }
     if (++s_look.fields < LOOK_FIELDS) return;
     kb = free_memory_kb();
@@ -731,6 +722,35 @@ static void look_at_game(CxSystem *sys)
         CX_INFO("[ps3] the recompiler starts over: field %u, the code memory was %u %% full", (u32)s_emuFrames, fill);
     }
     if (over || (loading && (s_look.over || s_emuFrames >= START_LAST))) s_look.plan = s_look.more = j->t2PlanReq = 1; /* a game can also have loaded code */
+}
+
+/* What the recompiler finds out about the game while it runs, and the long pieces it makes then. While a game is new that is a lot of work, so it is done in the time that this field leaves over. Gives back
+ * how much of that there is after it, in us */
+static u32 learn_more(CxSystem *sys)
+{
+    enum { WATCH_LOOKS = 5,         /* what waits for the memory is looked for sooner than the order */
+           ORDER_RAN = 2000, ORDER_FIT = 78, /* fewer pieces than that are not worth it, and not if so many % lie as they run */
+           ORDER_NEW = 500,         /* long pieces made anew */
+           EASY_US = 1600, HARD_US = 800 }; /* when the fields leave over that much, nothing is made in one that has no time. When it is less than the other, two pieces are made in each: it only gets better with them */
+    CxJit *j = sys->jit;
+    if (!j || !g_cxT2) return s_look.spare;
+    s_look.easy = (15 * s_look.easy + s_look.spare) / 16;
+    cx_jit_t2_time(j, s_look.spare);
+    if (s_look.asking && !(s_look.asking = cx_jit_ask(j, 0)))
+    {
+        u32 fit;
+        const u32 ran = cx_jit_asked(&fit);
+        s_look.order = ran >= ORDER_RAN && fit < ORDER_FIT;
+        if (ran) CX_INFO("[ps3] field %u: %u pieces run all the time, %u %% of them lie in that order", (u32)s_emuFrames, ran, fit);
+    }
+    cx_jit_tape_learn(j, s_look.asking || s_look.plan || !s_look.works || s_look.calm < WATCH_LOOKS ? 0 : s_look.asked ? 1 : -1, s_look.spare);
+    if (cx_jit_tape_times() > s_look.taped)
+    {
+        s_look.taped = cx_jit_tape_times();
+        if ((u32)g_cxT2Stats.ahead - s_look.anew >= ORDER_NEW) s_look.order = s_look.again = 1; /* they lie behind all the others, and some go another way now */
+    }
+    cx_jit_t2_spend(j, s_look.easy > EASY_US ? 0 : s_look.easy > HARD_US ? 1 : 2);
+    return cx_jit_t2_left_us(j);
 }
 #endif
 
@@ -839,6 +859,7 @@ static void setup_cpu(CxSystem *sys, int fastMem)
     j->tape = 8;                        /* and data, by a list of what was needed the last time around: words that are read ahead */
     j->path = 5;
     j->tapeLearn = 1;
+    j->t2Later = 1;                     /* what is new is made when the field is over: learn_more() */
     j->polyIC = !CX_JIT_WIDE;           /* in C++ the same place often calls different functions: several are remembered, not just the first. Not needed with the denser jump table */
     j->rfiNative = 1;                   /* the return from an exception, 7600 a second in New Super Mario Bros. Wii, without the interpreter */
     j->cacheLoops = 2;                  /* flushing a buffer line by line is one step, also in the middle of a function */
@@ -1271,7 +1292,8 @@ static void play(void)
 static void pause_game(void)
 {
     Menu *m = &s_menu;
-    int ask = MENU_LEAVE, i;
+    int ask = MENU_RESUME, i; /* without memory for the menu the game goes on: nobody has said that it is to end */
+    ps3_audio_hush();
     cx_gpu_ring_sync(s_sys);
     come_first(0);
     if (g_cxWii) ps3_pad_moves_save(APP_DIR "/moves_game.bin");
