@@ -25,7 +25,7 @@ The PS3 version is made by TheErsysEnding, 100% vibecoded with Claude Code.
 
 - A PS3 that runs homebrew, with **Cobra** (or something else that offers PS3MAPI). The emulator turns the code of a game
   into code for the PS3 and needs memory in which that can run. Without it games start, but they are far too slow.
-  HEN offers PS3MAPI as well, but nobody has tried the emulator there yet.
+  HEN offers PS3MAPI as well, but there games freeze soon after they start. See [NEXT_STEPS.md](NEXT_STEPS.md).
 - Your own games, dumped from your own discs. There are none here, and no links to any. Please do not ask for them.
 
 ## Installing
@@ -97,7 +97,11 @@ controller for full steering.
 
 ## What does not work yet
 
-- Only three Wii games have been played on it so far, see [COMPATIBILITY.md](COMPATIBILITY.md). Others may start or not.
+What is known about it, and what to do next, is in [NEXT_STEPS.md](NEXT_STEPS.md).
+
+- On HEN games freeze soon after they start.
+- Many GameCube games cannot save.
+- I have only played three Wii games on it so far, see [COMPATIBILITY.md](COMPATIBILITY.md). Others may start or not.
 - No save states. The games save as they do on a Wii and on a GameCube.
 - Games run in English if they have it, whatever the language of your PS3.
 - Games that need Wii MotionPlus, and GameCube games on two discs.
