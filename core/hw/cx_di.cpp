@@ -34,6 +34,7 @@ static void update_interrupts(CxSystem *s)
 
 CxDiscStat g_cxDiscStat;
 static int s_readInFlight;
+static u64 s_readEnd;                               /* where the last read of a GameCube game ended */
 u32 g_cxDiscLate;
 static struct { u32 read, phys, len; } s_later;     /* what a second thread reads for the command that runs */
 
@@ -122,6 +123,7 @@ void cx_di_reset(CxSystem *s)
     CxDI *d = &s->di;
     memset(d, 0, sizeof(*d));
     s_readInFlight = 0;
+    s_readEnd = 0;
     s_later.read = 0;
     pieces_forget();
     memset(&g_cxDiscStat, 0, sizeof(g_cxDiscStat));
@@ -265,6 +267,13 @@ void cx_di_pi_reset(CxSystem *s)
 {
     cx_di_later_sync(s);
     if (s_discCount > 1) reset_drive(s, 1);
+    else /* with one disc nobody has to read its ID again, but the sound that came from the disc is over */
+    {
+        CxDI *d = &s->di;
+        d->stream = d->stopAtTrackEnd = 0;
+        d->audioPos = d->curStart = d->nextStart = 0;
+        d->curLength = d->nextLength = 0;
+    }
 }
 
 static u64 skipped_cycles(CxSystem *s)
@@ -351,7 +360,13 @@ static void execute(CxSystem *s)
         }
         d->reads++;
         if (g_cxDiscSpeed) delay = cx_dvd_model_read(s->cpu.cycles, cx_hz(), off, len, 0, 0);
-        else delay = 600 * US + (u64)len * cx_hz() / (3 * 1024 * 1024);
+        else
+        {
+            /* a small read that begins where the one before ended comes out of the drive's own memory, not from the disc */
+            const u32 rate = len <= 8192 && off == s_readEnd ? 32 : 3;
+            delay = 600 * US + (u64)len * cx_hz() / (rate * 1024 * 1024);
+        }
+        s_readEnd = off + len;
         if (!s_readInFlight)
         {
             s_readInFlight = 1;

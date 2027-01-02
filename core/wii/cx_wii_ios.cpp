@@ -445,6 +445,15 @@ static s32 es_ioctlv(CxSystem *s, u32 req, u32 nIn, u32 nIo, u32 vec)
     u32 o0 = rd(s, vec + nIn * 8);
     switch (req)
     {
+    case 0x08: /* starts another title: the game itself once more, or the menu */
+    {
+        const u32 in0 = rd(s, vec);
+        const u64 t = ((u64)rd(s, in0) << 32) | rd(s, in0 + 4);
+        CX_INFO("[ios] the game starts title %08X-%08X", (u32)(t >> 32), (u32)t);
+        if (t == g_wii.titleId) g_cxLeaveAsked = 1;
+        else if (t == 0x0000000100000002ull) g_cxLeaveAsked = 2;
+        return IOS_OK;
+    }
     case 0x20:
         wr(s, o0, (u32)(g_wii.titleId >> 32));
         wr(s, o0 + 4, (u32)g_wii.titleId);
@@ -752,7 +761,10 @@ static s32 execute(CxSystem *s, u32 addr, u32 *delay)
             break;
         case DEV_STM_IMM:
             if (req == 0x2001 || req == 0x2003)
+            {
                 cx_diag_halt(s, req == 0x2001 ? "STM hot reset" : "STM power off");
+                g_cxLeaveAsked = 2; /* "Wii Menu" in the HOME menu of a game: there is none it could start, so it resets the console */
+            }
             return IOS_OK;
         default: break;
         }

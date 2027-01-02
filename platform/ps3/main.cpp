@@ -35,6 +35,7 @@
 #include "../../core/jit/cx_jit.h"
 #include "../../core/jit/cx_jit_t2.h"
 #include "../../core/system/cx_profile.h"
+#include "../../core/system/cx_region.h"
 #include "../../core/wii/cx_wii.h"
 
 #include "ps3_video.h"
@@ -51,6 +52,8 @@
 #include "ps3_spe.h"
 #include "ps3_jit.h"
 #include "ps3_library.h"
+#include "ps3_card.h"
+#include "ps3_clicks.h"
 #include "ps3_rsx.h"
 #include "ps3_fault.h"
 
@@ -153,17 +156,20 @@ static u64 now_us(void)
 }
 
 /* Global emulation state */
+extern int g_cxDlCheck;            /* how often a display list is compared with the one before */
 static CxSystem *s_sys = NULL;
 static CxDisc   *s_disc = NULL;    /* only until the system takes it over: cx_system_free closes the disc it runs */
 static u8       *s_scanRgb = NULL; /* 640 * 528 * 3 bytes for XFB scanout */
 static int       s_inGame = 0;
 static int       s_useJit = 1;     /* from the settings; start_game falls back to the interpreter where the JIT cannot run (RPCS3, no Cobra) */
+static int       s_careful;        /* from the settings: the recompiler without its shortcuts */
 static int       s_useRsx = 1;     /* from the settings; the PPU draws the same thing a hundred times slower */
 static int       s_player1 = 0;    /* the controller that started the game */
 static u64       s_emuFrames = 0;
 static Menu      s_menu;
-static u32      *s_menuPx = NULL;  /* its picture; the memory is only taken while it can be seen */
-static int       s_menuNew;        /* it has been drawn again and the RSX does not have it yet */
+static u32      *s_menuPx = NULL;  /* room to draw it; the memory is only taken while it can be seen */
+static int       s_menuNew;        /* it has been written down again and the RSX does not have it yet */
+static u32       s_menuWall;       /* the colour behind it, 0: the game */
 static int       s_hold = -1;      /* how the remotes of the game are held: MenuHold. -1: as the core knows it */
 static CxPadMap  s_map;            /* the buttons of a remote that is not held sideways */
 
@@ -244,9 +250,35 @@ static void come_first(int game)
 
 static void card_insert(CxSystem *sys)
 {
+    char bad[] = CARD_FILE ".bad1", *n = bad + sizeof(bad) - 2;
     sysFSStat st;
+    int rc, there;
     if (sysLv2FsStat(CARD_FILE, &st) != 0) sysLv2FsRename(CARD_NEW, CARD_FILE); /* the console went off just before the new one got its name */
-    if (cx_memcard_insert(sys, 0, CARD_FILE) != 0) CX_ERROR("[ps3] there is no memory for the memory card");
+    there = sysLv2FsStat(CARD_FILE, &st) == 0;
+    rc = cx_memcard_insert(sys, 0, CARD_FILE);
+    if (rc == 0 && there && sys->exi.card[0].dirty) /* a new card although there is a file: it cannot be opened, and must not be written over */
+    {
+        CX_WARN("[ps3] %s is there, but cannot be read", CARD_FILE);
+        sys->exi.card[0].dirty = 0;
+        rc = 1;
+    }
+    if (rc == 0) return;
+    if (rc < 0)
+    {
+        CX_ERROR("[ps3] there is no memory for the memory card");
+        s_menu.note = "There was no memory for a memory card, so this game cannot save.";
+        return;
+    }
+    while (*n < '9' && sysLv2FsStat(bad, &st) == 0) ++*n;
+    if (sysLv2FsStat(bad, &st) != 0 && sysLv2FsRename(CARD_FILE, bad) == 0)
+    {
+        CX_WARN("[ps3] that file is now %s", bad);
+        s_menu.note = std::string("The memory card file is damaged. It is kept as ") + (strrchr(bad, '/') + 1) + ", and there is a new card.";
+        return;
+    }
+    cx_memcard_eject(sys, 0); /* what is written to it would be written over that file */
+    CX_ERROR("[ps3] that file cannot get another name, so there is no memory card");
+    s_menu.note = "MemoryCardA.raw is damaged. Move it away, or games cannot save.";
 }
 
 static struct { u8 *copy; u32 bytes; sys_ppu_thread_t thread; volatile int writing; int bad; } s_card;
@@ -280,7 +312,7 @@ static void card_thread(void *arg)
 /* Writes what a game has saved; called in every field, and at the end of the game. The disk takes a quarter of a second for it, so a thread does that with a copy */
 static void card_save(CxSystem *sys, int end)
 {
-    static const char *const FAILED = "[ps3] the memory card cannot be written, is the disk full?";
+    static const char *const FAILED = "[ps3] the memory card cannot be written, is the disk full?", *const NOTE = "The memory card could not be written. Is the hard disk full?";
     CxMemcard *m = &sys->exi.card[0];
     if (s_card.copy && (end || !s_card.writing))
     {
@@ -292,10 +324,12 @@ static void card_save(CxSystem *sys, int end)
         else
         {
             CX_ERROR("%s", FAILED);
+            s_menu.note = NOTE;
             if (!m->dirty) m->lastChange = sys->cpu.cycles + 30 * (u64)cx_hz(); /* once more, but not in every field */
             m->dirty = 1;
         }
     }
+    ps3_card_tell(sys, end);
     if (!m->data || !m->dirty || s_card.copy) return;
     if (!end && sys->cpu.cycles <= m->lastChange + cx_hz() / 2) return; /* the game may not have written all of it */
     m->dirty = 0;
@@ -308,8 +342,19 @@ static void card_save(CxSystem *sys, int end)
         free(s_card.copy);
         s_card.copy = NULL;
     }
-    if (card_write(m->data, m->size)) CX_ERROR("%s", FAILED);
-    else CX_INFO("[ps3] the memory card has been written");
+    if (card_write(m->data, m->size))
+    {
+        CX_ERROR("%s", FAILED);
+        s_menu.note = NOTE;
+        if (!end) /* at the end it stays as it is: what is dirty then would be written over the good old file */
+        {
+            m->dirty = 1;
+            m->lastChange = sys->cpu.cycles + 30 * (u64)cx_hz();
+        }
+        return;
+    }
+    CX_INFO("[ps3] the memory card has been written");
+    if (s_menu.note == NOTE) s_menu.note.clear();
 }
 
 static void stop_game(void)
@@ -559,7 +604,10 @@ static void show_field(CxSystem *sys, const void *arg)
             ps3_video_blit_rgb24(s_scanRgb, w, h);
             shown = 1;
         }
-        if (!shown) ps3_video_show_menu(NULL, 0);
+        if (!shown)
+        {
+            if (s_menuWall && !s_show.any) ps3_video_show_menu(NULL, s_menuWall); /* the page that says that the game is starting. After the pause it is another one, and does not belong here */
+        }
         else if (s_menu.set.fps) ps3_video_show_fps(f->rate, f->speed);
         ps3_video_end_frame();
         if (fresh)
@@ -662,7 +710,14 @@ static void look_at_game(CxSystem *sys)
     u64 disc;
     u32 fill, quiet, kb;
     int loading, over = 0;
-    if (!j || !g_cxT2) return;
+    if (!j || !g_cxT2) /* the careful recompiler and the interpreter. Whoever has chosen them looks for a fault: what is to be written to the log must not get lost */
+    {
+        if (!s_menu.set.cpu || s_emuFrames % 300) return;
+        kb = free_memory_kb();
+        if (!s_look.leastKb || kb < s_look.leastKb) s_look.leastKb = kb;
+        log_hold(1);
+        return;
+    }
     g_cxT2Gap = (int)(cx_hz() / 60 / pieces);
     if (j->stats.flushes != s_look.flushes)
     {
@@ -767,6 +822,8 @@ static void use_hold(int hold)
     for (i = 0; i < 4; i++) g_cxWiiExt[i] = EXT[hold];
     memset(g_cxWiiIn, 0, sizeof(g_cxWiiIn));
     memset(g_cxWiiTiltIn, 0, sizeof(g_cxWiiTiltIn));
+    g_cxWiiMplus = s_sys ? cx_game_profile(s_sys->gameId)->wiiMplus : 0; /* 1 or 2: a game that wants a MotionPlus, for Skyward Sword the hand has to turn farther than the screen is wide */
+    g_cxWiiPtrWide = g_cxWiiMplus == 2 ? 280 : 110;
     g_cxWiimoteSideways = hold == HOLD_SIDEWAYS;
     /* A game with a pointer asks for the remote more than once in a field, and the real one reports 200 times a second. Mario Kart smooths what it gets, report by report: with one in
      * a field the steering is a field late, and a quick turn of the hands is taken for a pull at the wheel */
@@ -831,7 +888,7 @@ static void on_field_cb(void *ctx, CxSystem *sys)
 #if CX_JIT_WIDE
     look_at_game(sys);
 #endif
-    if (sys->exi.card[0].dirty || s_card.copy) card_save(sys, 0);
+    if (!g_cxWii) card_save(sys, 0);
     limit_speed(sys, now_us());
     read_pads(sys);
 }
@@ -844,7 +901,7 @@ static void setup_cpu(CxSystem *sys, int fastMem)
     sys->cpu.fastFpu = 2;               /* without it every floating point instruction goes through the interpreter */
     if (!j) return;
     j->checkStores = game->codeCheck;   /* 0: games flush the code they change; one that does not turns the check on by itself */
-    if (j->checkStores == 2) cx_jit_ck_sites(j, game->codeSites);
+    if (j->checkStores == 2) cx_jit_ck_sites(j, g_cxCodeSites); /* where this version of the game has them: cx_region_boot() */
     if (j->checkStores == 2 && !j->ckSiteN) j->checkStores = 1;
     j->pollSkip = 7;                    /* a loop that only waits for a hardware register skips ahead to the next event */
     j->pollCharge = 2048;
@@ -864,7 +921,15 @@ static void setup_cpu(CxSystem *sys, int fastMem)
     j->rfiNative = 1;                   /* the return from an exception, 7600 a second in New Super Mario Bros. Wii, without the interpreter */
     j->cacheLoops = 2;                  /* flushing a buffer line by line is one step, also in the middle of a function */
     j->hle = 1;                         /* library functions that we do ourselves: */
-    j->hleMask = 8388608 | 8;           /* the big reverb of the Wii, it was 8 % of the time of New Super Mario Bros. Wii, and the pictures of a film */
+    j->hleMask = CX_JIT_HLE_REVERB | CX_JIT_HLE_THP; /* the big reverb of the Wii, it was 8 % of the time of New Super Mario Bros. Wii, and the pictures of a film */
+    if (s_careful) /* when a game goes wrong this shows whether one of them has done it */
+    {
+        j->checkStores = 1;
+        g_cxYieldIdle = 0;
+        j->pollSkip = j->yieldAuto = j->rfiNative = j->scNative = j->decNative = j->cacheLoops = j->hle = 0;
+        j->codeStream = j->tape = j->path = j->tapeLearn = 0;
+        j->niFlush = 1;
+    }
     if (fastMem)
     {
         j->fastMem = 1;                 /* every address counts as RAM; ps3_fault.* changes the places where that was wrong */
@@ -894,6 +959,9 @@ static int start_game(const std::string &path)
     int fastMem;
     u64 t0 = now_us();
     stop_game();
+    s_useJit = s_menu.set.cpu != 1; /* here, because a game can begin anew by itself, with what has been set in the pause */
+    s_careful = s_menu.set.cpu == 2;
+    s_useRsx = !s_menu.set.draw;
 
     err[0] = 0;
     s_disc = cx_disc_open(path.c_str(), err, sizeof(err));
@@ -931,6 +999,13 @@ static int start_game(const std::string &path)
 
     /* The mode lays out the machine (second memory bank, CPU clock, IOS), so it is set before the system is created */
     cx_wii_set_mode(cx_disc_is_wii(s_disc));
+    {
+        u8 id[8] = "";
+        cx_disc_read(s_disc, 0, id, 6);
+        if (g_cxWii) g_cxWiiLanguage = lib_language(&s_menu, (const char *)id, 1);
+        else g_cxSramLanguage = lib_language(&s_menu, (const char *)id, 0);
+        CX_INFO("[ps3] the language for the game is number %d", g_cxWii ? g_cxWiiLanguage : g_cxSramLanguage);
+    }
     if (g_cxWii)
     {
         snprintf(g_cxNandRoot, sizeof(g_cxNandRoot), "%s", NAND_DIR);
@@ -984,6 +1059,7 @@ static int start_game(const std::string &path)
     {
         cx_system_load_fonts(s_sys, APP_DIR "/data/sys"); /* free letters in the place of those in the ROM of a GameCube, for games that write with them */
         card_insert(s_sys);
+        ps3_card_begin(s_sys);
     }
     if (g_cxWii)
     {
@@ -995,19 +1071,19 @@ static int start_game(const std::string &path)
     if (s_useJit)
     {
         const char *why = NULL;
-        if (ps3_jit_open() != 0) why = "this console gives no memory that can run code (it needs Cobra)";
+        if (ps3_jit_open() != 0) why = "this console gives no memory that can run code (it needs Cobra or HEN)";
         else if (cx_jit_init(s_sys, ps3_jit_code_mem(), PS3_JIT_BYTES, ps3_jit_flush_icache) != 0) why = "no memory for the JIT";
         if (why)
         {
             ps3_jit_close();
             s_useJit = 0;
             CX_ERROR("[ps3] %s, %u KB free: running the interpreter", why, free_memory_kb());
-            s_menu.note = "No recompiler on this console, so games are slow: it needs Cobra.";
+            if (s_menu.note.empty()) s_menu.note = "No recompiler on this console, so games are slow: it needs Cobra or HEN.";
         }
         else
         {
             cx_gx_vtxjit_init(ps3_jit_loader_mem(), PS3_JIT_LOADER_BYTES, ps3_jit_flush_icache, 0);
-            fastMem = g_cxWindow && s_sys->bus.ram == g_cxWindow && (!CX_JIT_WIDE || (u32)(uintptr_t)g_cxWindow == 0x80000000u) && ps3_fault_open(g_cxWindow) == 0;
+            fastMem = !s_careful && g_cxWindow && s_sys->bus.ram == g_cxWindow && (!CX_JIT_WIDE || (u32)(uintptr_t)g_cxWindow == 0x80000000u) && ps3_fault_open(g_cxWindow) == 0;
             /* A quarter of the window belongs to the SPEs and is not caught. Only a game with a page table can have addresses there, and
              * seeing that the window is not a full one the recompiler goes back to checking each access as soon as a game makes one */
             if (fastMem) g_cxWindowSize = CX_WIN_FULL / 4 * 3;
@@ -1021,12 +1097,13 @@ static int start_game(const std::string &path)
     s_sys->softGpu = 1;
     if (s_useRsx)
     {
+        g_cxDlCheck = cx_game_profile(s_sys->gameId)->dlCheck ? cx_game_profile(s_sys->gameId)->dlCheck : 8;
         ps3_gx_start(s_sys);
         ps3_draw_start(s_sys);
         cx_bus_map_efb(&s_sys->bus, ps3_gx_peek, NULL, s_sys); /* a game may look at single pixels */
     }
     CX_INFO("[ps3] started in %u ms with the %s, drawing: %s, %u KB free; the game's memory is at %08X, the code at %08X", (u32)((now_us() - t0) / 1000),
-            fastMem ? "JIT, fast memory" : s_useJit ? "JIT" : "interpreter", s_useRsx ? "RSX" : "software", free_memory_kb(), (u32)(uintptr_t)s_sys->bus.ram,
+            fastMem ? "JIT, fast memory" : s_useJit ? s_careful ? "careful JIT" : "JIT" : "interpreter", s_useRsx ? "RSX" : "software", free_memory_kb(), (u32)(uintptr_t)s_sys->bus.ram,
             s_useJit ? (u32)(uintptr_t)ps3_jit_code_mem() : 0u);
 
     s_emuFrames = 0;
@@ -1052,13 +1129,16 @@ static int start_game(const std::string &path)
 
 static int menu_memory(int on)
 {
+    enum { ALL = 1 << 20, LETTERS = 512 << 10 }; /* the first half is for some rows of the picture at a time */
     if (on && !s_menuPx)
     {
         sys_mem_addr_t a = 0;
-        if (sysMemoryAllocate(4 << 20, SYS_MEMORY_PAGE_SIZE_1M, &a) == 0) s_menuPx = (u32 *)(uintptr_t)a;
+        if (sysMemoryAllocate(ALL, SYS_MEMORY_PAGE_SIZE_1M, &a) == 0) s_menuPx = (u32 *)(uintptr_t)a;
+        if (s_menuPx) ui_letters((u8 *)s_menuPx + ALL - LETTERS, LETTERS);
     }
     else if (!on && s_menuPx)
     {
+        ui_letters(NULL, 0);
         sysMemoryFree((sys_mem_addr_t)(uintptr_t)s_menuPx);
         s_menuPx = NULL;
     }
@@ -1074,6 +1154,15 @@ static void use_settings(const MenuSet *s)
     g_cxWiiWheelAt = (float)menu_limit(s);
 }
 
+static void show_drawn(void)
+{
+    static int told;
+    const u64 t0 = now_us();
+    const int rows = ps3_video_show_menu(s_menuNew ? s_menuPx : NULL, s_menuWall);
+    if (rows && told++ < 8) CX_INFO("[menu] %d rows drawn in %u us", rows, (u32)(now_us() - t0));
+    s_menuNew = 0;
+}
+
 /* The menu over the picture of the game. While a game runs only the thread that draws for it may talk to the RSX */
 static void show_pause(CxSystem *sys, const void *arg)
 {
@@ -1082,10 +1171,10 @@ static void show_pause(CxSystem *sys, const void *arg)
     (void)arg;
     cx_vi_xfb_layout(sys, &w, &h, &line);
     ps3_video_begin_frame(0xFF000000u);
-    if (s_show.any && !s_show.fromRam) ps3_video_show_gx(xfb, w, h);
-    else if (s_show.any && s_scanRgb && cx_vi_scanout(sys, s_scanRgb, CX_EFB_W, CX_EFB_H, &w, &h) == 0 && w && h) ps3_video_blit_rgb24(s_scanRgb, w, h);
-    ps3_video_show_menu(s_menuNew ? s_menuPx : NULL, 1);
-    s_menuNew = 0;
+    if (s_menuWall || !s_show.any) {} /* a page that covers the game */
+    else if (!s_show.fromRam) ps3_video_show_gx(xfb, w, h);
+    else if (s_scanRgb && cx_vi_scanout(sys, s_scanRgb, CX_EFB_W, CX_EFB_H, &w, &h) == 0 && w && h) ps3_video_blit_rgb24(s_scanRgb, w, h);
+    show_drawn();
     ps3_video_end_frame();
 }
 
@@ -1093,11 +1182,8 @@ static void show_menu(int redraw)
 {
     if (redraw)
     {
-        static int told;
-        const u64 t0 = now_us();
-        menu_draw(&s_menu, s_menuPx);
+        s_menuWall = menu_draw(&s_menu);
         s_menuNew = 1;
-        if (told++ < 4) CX_INFO("[menu] drawn in %u us", (u32)(now_us() - t0));
     }
     if (s_inGame)
     {
@@ -1106,8 +1192,7 @@ static void show_menu(int redraw)
         return;
     }
     ps3_video_begin_frame(0xFF000000u);
-    ps3_video_show_menu(s_menuNew ? s_menuPx : NULL, 0);
-    s_menuNew = 0;
+    show_drawn();
     ps3_video_end_frame();
 }
 
@@ -1126,6 +1211,12 @@ static u32 again(u32 held, u32 pressed)
     return side && ++turns >= WAIT && !((turns - WAIT) % EVERY) ? side : 0;
 }
 
+static void click(int sound) /* MenuSound */
+{
+    if (sound == MENU_QUIET) return;
+    ps3_audio_click(sound < MENU_CHOSEN ? CLICK_MOVE : sound == MENU_CHOSEN ? CLICK_CHOOSE : sound == MENU_WENT_BACK ? CLICK_BACK : CLICK_NO, sound == MENU_LOWER ? 94 : sound == MENU_HIGHER ? 106 : 100);
+}
+
 /* One picture of the menu. What it wants done now: MenuAsk */
 static u64 s_deaf; /* until then Cross does nothing in the menu: somebody may have wanted to skip the start picture and come a moment too late */
 static int menu_turn(int fresh)
@@ -1135,7 +1226,7 @@ static int menu_turn(int fresh)
     Menu *m = &s_menu;
     CxPadState pads[4];
     u32 held = 0, pressed = 0, there = 0;
-    int i, ask, redraw = fresh;
+    int i, ask, sound, redraw = fresh;
     const int screen = m->screen;
     sysUtilCheckCallback();
     ps3_pad_sensors(m->screen == MENU_CONTROLS || (s_inGame && g_cxWii));
@@ -1148,7 +1239,7 @@ static int menu_turn(int fresh)
         m->note.clear();
         redraw = 1;
     }
-    ask = menu_press(m, pressed);
+    ask = menu_press(m, pressed, &sound);
     if (ask == MENU_CHANGED)
     {
         use_settings(&m->set);
@@ -1156,6 +1247,7 @@ static int menu_turn(int fresh)
         unsaved = 1;
         ask = MENU_NOTHING;
     }
+    if (pressed) click(sound);
     if (unsaved && (m->screen != screen || ask != MENU_NOTHING))
     {
         lib_save(m);
@@ -1222,13 +1314,15 @@ static int start_picture(int first)
     {
         CX_INFO("[menu] the start picture was there for %u ms", (u32)((now + START_US - until) / 1000));
         if (now >= until) s_deaf = now + 700000;
+        else if (!s_exitReq) click(MENU_CHOSEN);
         until = 0;
         return 0;
     }
     up = held & PS3_UI_ACCEPT ? 0 : up + 1;
-    menu_draw_start(s_menuPx, (float)(until - now) / (float)START_US, first);
+    s_menuWall = menu_draw_start((float)(until - now) / (float)START_US);
+    s_menuNew = 1;
     ps3_video_begin_frame(0xFF000000u);
-    ps3_video_show_menu(s_menuPx, 0);
+    show_drawn();
     ps3_video_end_frame();
     return 1;
 }
@@ -1272,13 +1366,12 @@ static void play(void)
     m->note.clear();
     lib_covers_free(m);
     menu_memory(0);
-    s_useJit = !m->set.cpu;
-    s_useRsx = !m->set.draw;
     if (start_game(path) != 0)
     {
         g->played = before;
         menu_memory(1);
         m->note = s_startError;
+        click(MENU_REFUSED);
         lib_save(m);
         return;
     }
@@ -1301,6 +1394,7 @@ static void pause_game(void)
     {
         m->screen = m->back = MENU_PAUSE;
         m->item = m->row = 0;
+        click(MENU_CHOSEN);
         for (i = 1, ask = MENU_NOTHING; ask != MENU_RESUME && ask != MENU_LEAVE && !s_exitReq; i = 0) ask = menu_turn(i);
         menu_memory(0);
         m->note.clear();
@@ -1324,6 +1418,42 @@ static void pause_game(void)
         come_first(1);
         return;
     }
+    stop_game();
+    m->playing = -1;
+    m->screen = m->back = MENU_LIBRARY;
+    menu_memory(1);
+}
+
+/* The game has reset its console, then it begins anew, or it has left for the menu of the console, then the library is there again. See g_cxLeaveAsked */
+static void game_left(void)
+{
+    static u64 s_again; /* when a game has begun anew the last time */
+    Menu *m = &s_menu;
+    const int again = g_cxLeaveAsked == 1 && m->playing >= 0 && m->playing < (int)m->games.size();
+    const u64 now = now_us();
+    g_cxLeaveAsked = 0;
+    cx_gpu_ring_sync(s_sys);
+    if (g_cxWii) ps3_pad_moves_save(APP_DIR "/moves_game.bin");
+    if (again && now - s_again > 10000000)
+    {
+        const std::string path = m->games[m->playing].path;
+        const u32 code = s_sys->pi.resetCode & ~7u;
+        CX_INFO("[ps3] the game has reset its console, so it begins anew");
+        s_again = now;
+        if (start_game(path) == 0)
+        {
+            if (!g_cxWii) s_sys->pi.resetCode = code; /* what it has written there it can ask for now */
+            ps3_pad_moves_begin();
+            return;
+        }
+        m->note = s_startError;
+    }
+    else if (again)
+    {
+        CX_WARN("[ps3] the game has reset its console again within 10 seconds");
+        m->note = "This game resets its console again and again.";
+    }
+    else CX_INFO("[ps3] the game has left for the menu of its console");
     stop_game();
     m->playing = -1;
     m->screen = m->back = MENU_LIBRARY;
@@ -1415,6 +1545,11 @@ int main(int argc, char *argv[])
                 cx_jit_run(s_sys, 8000000ULL);
             else
                 cx_system_run(s_sys, 2000000ULL);
+            if (g_cxLeaveAsked)
+            {
+                game_left();
+                fresh = 1;
+            }
         }
     }
 

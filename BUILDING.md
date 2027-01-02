@@ -40,5 +40,5 @@ only there. It is good enough to look at the menu. Speed can only be judged on a
 | `data/sys/` | Replacement fonts for GameCube games |
 | `tools/` | Programs that wrote some of the source files |
 
-`platform/ps3/ps3_font.cpp` holds the letters of the menu as pictures. `tools/font.html` draws them in a browser and
-`tools/mkfont.py` packs them.
+`platform/ps3/ps3_font.cpp` holds the letters of the menu as outlines. `tools/font.html` finds them in a browser and
+`tools/mkfont.py` packs them. `tools/clicks.py` makes the sounds of the menu, `platform/ps3/ps3_clicks.cpp`, out of numbers.

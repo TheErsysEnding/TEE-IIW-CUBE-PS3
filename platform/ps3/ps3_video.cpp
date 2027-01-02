@@ -38,9 +38,14 @@ static struct
     char text[KEPT_MOST];
 } s_last;
 static u32 s_keptNow;
-enum { FPS_W = 176, FPS_H = 40 };
-static struct { u32 offset, seq; } s_menu, s_fps[2];
+
+/* The menu lies in the video memory as large as the screen. It is drawn in RAM, some rows at a time, and only those in which something has changed */
+enum { MENU_ROWS = 64, MENU_PARTS = 1080 / MENU_ROWS + 1, WALL_PITCH = 256 };
+static struct { u32 offset, wall, seq, sum[MENU_PARTS]; } s_menu;
+static struct { u32 offset, seq; } s_fps[2];
 static int s_shape;
+
+static u32 fps_pitch(void) { return ((u32)ui_pixels(FPS_W) * 4 + 127) & ~127u; }
 
 int ps3_video_init(void)
 {
@@ -62,9 +67,11 @@ int ps3_video_init(void)
         if (!ps3_vram_alloc(RAM_PITCH * RAM_H, &s_ram[i].offset)) return -21;
     for (i = 0; i < 2; i++)
         if (!ps3_vram_alloc(KEPT_MOST * RSX_FLAT_QUAD_BYTES, &s_kept[i].offset)) return -22;
-    if (!ps3_vram_alloc(UI_W * UI_H * 4, &s_menu.offset)) return -23;
+    ui_resolution((int)g_rsxScreen.height);
+    if (!ps3_vram_alloc((u32)(ui_pixels(UI_W) * ui_pixels(UI_H)) * 4, &s_menu.offset)) return -23;
+    if (!ps3_vram_alloc((u32)(WALL_PITCH * ui_pixels(UI_WALL_H)) * 4, &s_menu.wall)) return -23;
     for (i = 0; i < 2; i++)
-        if (!ps3_vram_alloc(FPS_W * FPS_H * 4, &s_fps[i].offset)) return -24;
+        if (!ps3_vram_alloc(fps_pitch() * (u32)ui_pixels(FPS_H), &s_fps[i].offset)) return -24;
     rc = ps3_gx_init();
     if (rc) CX_ERROR("[video] no memory for the drawing of the games (%d)", rc);
     return rc;
@@ -212,41 +219,92 @@ void ps3_video_blit_rgb24(const u8 *rgb, u32 srcW, u32 srcH)
 
 void ps3_video_shape(int shape) { s_shape = shape; }
 
-static void put(u32 offset, const u32 *px, u32 w, u32 h, int fresh, float x, float y, float dw, float dh, int mode)
+/* A picture made by ui_rows() over what is there, as often next to each other and below each other as it takes for wide x high pixels */
+static void lay(u32 offset, int w, int h, u32 pitch, int x, int y, int wide, int high)
 {
+    const float kx = (float)g_rsxScreen.width / (float)ui_pixels(UI_W), ky = (float)g_rsxScreen.height / (float)ui_pixels(UI_H);
     RsxTexture t;
-    if (fresh) memcpy(g_vram + offset, px, w * h * 4);
-    ps3_rsx_texture(&t, offset, RSX_TEX_ARGB8, RSX_REMAP_PLAIN, w, h, w * 4, 1);
-    if (fresh) ps3_rsx_textures_changed();
-    ps3_rsx_flat_begin(&t, dw != (float)w || dh != (float)h, mode);
-    ps3_rsx_flat_quad(x, y, dw, dh, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
+    int i, k;
+    ps3_rsx_texture(&t, offset, RSX_TEX_ARGB8, RSX_REMAP_PLAIN, (u32)w, (u32)h, pitch, 1);
+    ps3_rsx_flat_begin(&t, kx != 1.0f || ky != 1.0f, RSX_FLAT_OVER);
+    for (i = 0; i < high; i += h)
+        for (k = 0; k < wide; k += w)
+        {
+            const float pw = (float)(wide - k < w ? wide - k : w), ph = (float)(high - i < h ? high - i : h);
+            ps3_rsx_flat_quad((float)(x + k) * kx, (float)(y + i) * ky, pw * kx, ph * ky, 0.0f, 0.0f, pw / (float)w, ph / (float)h, 0xFFFFFFFFu);
+        }
     ps3_rsx_flat_end();
 }
 
-void ps3_video_show_menu(const u32 *px, int over)
+/* Into the video memory, a line of the cache at a time */
+static void upload(u32 offset, const u32 *px, int pixels)
 {
+    typedef __vector unsigned int Four;
+    Four *to = (Four *)(void *)(g_vram + offset);
+    const Four *from = (const Four *)(const void *)px;
+    int i;
+    for (i = 0; i + 32 <= pixels; i += 32, from += 8, to += 8)
+    {
+        const Four a = from[0], b = from[1], c = from[2], d = from[3], e = from[4], f = from[5], g = from[6], h = from[7];
+        __builtin_prefetch(from + 64);
+        to[0] = a, to[1] = b, to[2] = c, to[3] = d, to[4] = e, to[5] = f, to[6] = g, to[7] = h;
+    }
+    if (i < pixels) memcpy(to, from, (size_t)(pixels - i) * 4);
+}
+
+int ps3_video_show_menu(u32 *room, u32 wall)
+{
+    static int walled;
+    const int w = ui_pixels(UI_W), h = ui_pixels(UI_H), wallH = ui_pixels(UI_WALL_H);
+    int y, n, i, made = 0;
     text_end();
-    if (px) ps3_rsx_wait(s_menu.seq);
-    put(s_menu.offset, px, UI_W, UI_H, px != NULL, 0.0f, 0.0f, (float)g_rsxScreen.width, (float)g_rsxScreen.height, over ? RSX_FLAT_BLEND : RSX_FLAT_OPAQUE);
+    if (room && !walled)
+    {
+        ui_wall(room, WALL_PITCH);
+        upload(s_menu.wall, room, WALL_PITCH * wallH);
+        walled = 1;
+    }
+    for (y = i = 0; room && y < h; y += MENU_ROWS, i++)
+    {
+        const u32 sum = ui_sum(y, MENU_ROWS);
+        if (sum == s_menu.sum[i]) continue;
+        s_menu.sum[i] = sum;
+        if (!made) ps3_rsx_wait(s_menu.seq); /* the RSX may still be reading the last one */
+        n = ui_rows(room, y, MENU_ROWS);
+        upload(s_menu.offset + (u32)(y * w) * 4, room, n * w);
+        made += n;
+    }
+    if (made) ps3_rsx_textures_changed();
+    if (wall)
+    {
+        ps3_rsx_clear(0, 0, g_rsxScreen.width, g_rsxScreen.height, wall, 0, RSX_CLEAR_COLOUR);
+        lay(s_menu.wall, ui_pixels(UI_WALL_W), wallH, WALL_PITCH * 4, 0, 0, w, h);
+    }
+    lay(s_menu.offset, w, h, (u32)w * 4, 0, 0, w, h);
     s_menu.seq = g_rsxSeq + 1;
+    return made;
 }
 
 /* The numbers change once a second, and only then the box is drawn */
 void ps3_video_show_fps(u32 rate, u32 speed)
 {
-    static u32 px[FPS_W * FPS_H], now, wasRate = ~0u, wasSpeed;
-    const int fresh = rate != wasRate || speed != wasSpeed;
-    const float kx = (float)g_rsxScreen.width / (float)UI_W, ky = (float)g_rsxScreen.height / (float)UI_H;
+    enum { ROWS = 8 };
+    static u32 px[ROWS * FPS_W * 3 / 2] __attribute__((aligned(16))), now, wasRate = ~0u, wasSpeed;
+    const int w = ui_pixels(FPS_W), h = ui_pixels(FPS_H);
+    int y, n, i;
     text_end();
-    if (fresh)
+    if (rate != wasRate || speed != wasSpeed)
     {
         wasRate = rate;
         wasSpeed = speed;
-        menu_draw_fps(px, FPS_W, FPS_H, rate, speed);
+        menu_draw_fps(rate, speed);
         now ^= 1;
         ps3_rsx_wait(s_fps[now].seq);
+        for (y = 0; y < h; y += n)
+            for (n = ui_rows(px, y, ROWS), i = 0; i < n; i++) memcpy(g_vram + s_fps[now].offset + (u32)(y + i) * fps_pitch(), px + i * w, (size_t)w * 4);
+        ps3_rsx_textures_changed();
     }
-    put(s_fps[now].offset, px, FPS_W, FPS_H, fresh, (float)(int)((UI_W - 28 - FPS_W) * kx), (float)(int)(24 * ky), FPS_W * kx, FPS_H * ky, RSX_FLAT_BLEND);
+    lay(s_fps[now].offset, w, h, fps_pitch(), ui_pixels(UI_W - 28) - w, ui_pixels(24), w, h);
     s_fps[now].seq = g_rsxSeq + 1;
 }
 

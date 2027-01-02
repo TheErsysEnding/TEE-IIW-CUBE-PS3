@@ -5476,7 +5476,7 @@ static int can_follow(Gen *g, u32 target, int kind)
     if (g->insn + 8 >= CX_JIT_MAX_INSNS || (target & 3) || target == g->blockPc) return 0;
     if (g_cxCore2On && cx_core2_hook_kind(g->j, target)) return 0;
     if (g_cxSplitOn && cx_split_hook_kind(g->j, target)) return 0;
-    if (cx_gekko_translate(cpu, target, 0, 0, &ph) || !cx_bus_is_ram(ph) || (ph & CX_RAM_MASK) != ph) return 0;
+    if (cx_gekko_translate(cpu, target, 0, 0, &ph) || !cx_jit_code_ram(ph)) return 0;
     for (k = 0; k < g->nSeg; k++)
         if (ph >= g->segPhys[k] && ph < g->segPhys[k] + g->segLen[k] * 4 + (g->exactRet && k + 1 < g->nSeg ? 0 : 4)) return 0;
     if (kind == FOLLOW_CALL)
@@ -8226,7 +8226,8 @@ int cx_jit_special_at(const CxJit *j, u32 pc)
     if (pc >> 28 != 8 || (pc & 3) || phys >= CX_RAM_SIZE) return 0;
     if (!j->noIdle && idle_loop_len(ram, phys, pc, j->idleCalls, &x)) return 1;
     if (j->cacheLoops && is_cache_loop(ram + phys, pc, &x, &y)) return 1;
-    if (j->hle && (j->hleMask & 8388608) && cx_axfx_match(ram + phys, CX_RAM_SIZE - phys)) return 1;
+    if (j->hle && (j->hleMask & CX_JIT_HLE_REVERB) && cx_axfx_match(ram + phys, CX_RAM_SIZE - phys)) return 1;
+    if (j->hle && (j->hleMask & CX_JIT_HLE_THP) && g_cxThpOn && ((phys + 640 <= CX_RAM_SIZE && cx_thp_match(ram + phys, 640)) || (phys + 64 <= CX_RAM_SIZE && cx_thp_old_match(ram + phys, 64)))) return 1;
     if ((g_cxYieldIdle || j->yieldAuto) && hle_yield_match(ram, phys, pc, &y, &z, &x)) return 1;
     for (w = j->checkStores != 1 && phys + 16 <= CX_RAM_SIZE ? g_cxWaitLoops : NULL; w && w->pc; w++)
     {
@@ -9091,7 +9092,7 @@ static int compile_pass(CxJit *j, CxJitBlock *b, Gen *g, u32 pc, u32 phys, int f
                   sqrt_match(ram + phys);
     int hleDiv64 = final && j->hle && (j->hleMask & 32768) && !idleLen && !cacheLoop && (j->sys->cpu.msr & CX_MSR_DR) &&
                    cx_jit_std_map(j) && phys < CX_RAM_SIZE ? cx_div64_match(ram + phys, CX_RAM_SIZE - phys) : 0;
-    int hleReverb = final && j->hle && (j->hleMask & 8388608) && !idleLen && !cacheLoop && (j->sys->cpu.msr & CX_MSR_DR) &&
+    int hleReverb = final && j->hle && (j->hleMask & CX_JIT_HLE_REVERB) && !idleLen && !cacheLoop && (j->sys->cpu.msr & CX_MSR_DR) &&
                     cx_jit_std_map(j) && phys < CX_RAM_SIZE && cx_axfx_match(ram + phys, CX_RAM_SIZE - phys);
     s32 yBits = 0, yLock = 0;
     u32 yQueues = 0;

@@ -2518,7 +2518,7 @@ static void gc_voices(u32 at)
         }
         memcpy(raw, pb, 2 * G_LPF);
         memcpy(raw + 2 * G_LPF, pb + G_LPF + gap, 2 * (words - G_LPF));
-        spe_put(raw, ram_at(at), 2 * words);
+        spe_put(raw, ram_at(at), 2 * (G_LOOP_COUNTER + 1 - gap)); /* the last word that changes. A game may keep something else behind it, and write it just now */
         at = hilo(pb + G_NEXT);
     }
 }

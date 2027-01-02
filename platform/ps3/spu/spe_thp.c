@@ -389,7 +389,8 @@ static s32 picture(const SpeJob *job)
 {
     const u32 w = job->arg[1] >> 16, h = job->arg[1] & 0xFFFF, bytes = job->arg[0], data = job->arg[2], which = job->arg[10], from = data & ~127u;
     const u8 *const head = ROOM->out[0], *const end = head + data;
-    u32 k, i, x, y;
+    const u32 restart = job->arg[11] ? job->arg[11] : ~0u; /* after so many units the bits go on with a whole byte and the DC values with 0 */
+    u32 k, i, x, y, left = restart;
     if (!w || !h || ((w | h) & 15) || w > 1024 || h > 1024 || data > 16384 || data > bytes) return 1;
     mfc_get(ROOM->out[0], job->ea[0], (data + 15) & ~15u, TAG_IN, 0, 0);
     spe_wait(TAG_IN);
@@ -434,8 +435,16 @@ static s32 picture(const SpeJob *job)
         }
         for (x = w / 16; x;)
         {
-            x = units(x);
+            const u32 n = x < left ? x : left, done = n - units(n);
             if (s_wrong | s_much) return s_wrong ? -2 : 1;
+            x -= done;
+            left -= done;
+            if (SELDOM(!left))
+            {
+                left = restart;
+                s_at = (s_at + 7) & ~7u;
+                for (k = 0; k < 3; k++) s_last[k] = spu_splats(0);
+            }
             if (s_inPart != s_at >> 13) data_more();
         }
         {
@@ -452,7 +461,7 @@ static s32 picture(const SpeJob *job)
 /*
  * ea: the picture, the three planes one behind the other, 16 bytes for the answer; all at multiples of 128 (the answer: 16).
  * arg: bytes of the picture; width << 16 | height; where the data begins; where the quantisers of the three colours are; the codes for DC 0 and 1, AC 0 and 1
- * (0: there are none); 4 bits for every colour: which table for DC (1) and AC (2).
+ * (0: there are none); 4 bits for every colour: which table for DC (1) and AC (2); the units between two restarts (0: there are none).
  * The answer: 0, -2 if the picture is damaged, 1 if the C version has to do it; and how many bytes were used
  */
 void spe_thp(const SpeJob *job)

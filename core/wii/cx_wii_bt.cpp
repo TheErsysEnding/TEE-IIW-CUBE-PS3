@@ -72,7 +72,7 @@ static u32 s_aclLen[ACL_MAX];
 static u32 s_aclHead, s_aclCount;
 static u32 s_intr[PEND_MAX], s_intrCount;
 static u32 s_bulk[PEND_MAX], s_bulkCount;
-static u32 s_logged;
+static u32 s_logged, s_modeLogged;
 static u8 s_scan;
 static u8 s_ident = 1;
 static u32 s_fields;
@@ -444,7 +444,7 @@ void cx_wii_bt_reset(void)
     s_evHead = s_evCount = 0;
     s_aclHead = s_aclCount = 0;
     s_intrCount = s_bulkCount = 0;
-    s_logged = 0;
+    s_logged = s_modeLogged = 0;
     s_scan = 0;
     s_fields = 0;
     s_tickNext = CX_NEVER;
@@ -883,9 +883,12 @@ static void l2cap_signal(int n, const u8 *d, u32 len)
 
 CxWiiInput g_cxWiiIn[4];
 int g_cxWiiPtrAbs[4];
+int g_cxWiiPtrWide = 110;
 float g_cxWiiPtrStep = 0.025f;
 int g_cxWiiReports = 1;
 static u32 reports(void) { return g_cxWiiMplus ? 3 : (u32)g_cxWiiReports; }
+/* more than one a field only from a remote that was asked for a steady stream: shaking and tilting have to go on at the same speed with either */
+static u32 reports_of(const Remote *r) { return r->continuous ? reports() : 1; }
 int g_cxWiiStill;
 static s16 s_heldAt[REMOTES][2];
 static u8 s_moves[REMOTES]; /* so many fields longer it is taken for one that moves */
@@ -1285,7 +1288,7 @@ static void mp_gyro(int n, const CxWiiInput *in, u16 *val, u8 *slow)
     rad[0] = -sy * (sy < 0 ? -sy : sy) * rate * 0.0174533f;
     rad[1] = 0;
     rad[2] = -sx * (sx < 0 ? -sx : sx) * rate * 0.0174533f;
-    if (in->ptrAbs && !(in->buttons & (1u << CX_WII_SHAKE)))
+    if ((in->ptrAbs || g_cxWiiPtrWide > 110) && !(in->buttons & (1u << CX_WII_SHAKE)))
     {
         rad[0] = -s_ptrVel[n][1] * 10.0f * 0.0174533f;
         rad[2] = -s_ptrVel[n][0] * 12.5f * 0.0174533f;
@@ -1639,7 +1642,7 @@ static void output_report(CxSystem *s, int n, const u8 *d, u32 len)
             r->continuous = (d[0] & 4) != 0;
             r->mode = d[1];
             r->lastLen = 0;
-            if (g_cxIosLog) CX_INFO("[bt] remote %d: report mode %02X%s", n + 1, r->mode, r->continuous ? " continuous" : "");
+            if (g_cxIosLog || s_modeLogged++ < 12) CX_INFO("[bt] remote %d: report mode %02X%s, camera %s", n + 1, r->mode, r->continuous ? " continuous" : "", r->irClock && r->irLogic ? "on" : "off");
         }
         break;
     case 0x13: r->irClock = (d[0] & 4) != 0; break;
@@ -1743,9 +1746,9 @@ static void data_report(CxSystem *s, int n)
     u8 rep[24], *p;
     u32 len = 2, mode = r->mode, ir = 0, ext = 0;
     int accel = mode == 0x31 || mode == 0x33 || mode == 0x35 || mode == 0x37;
-    shake_run(n, in->buttons, s_tickPeriod ? 1.0f / (60.0f * reports()) : 1.0f / 60.0f);
-    tilt_run(&s_tiltMo[n], in->ext == CX_WII_EXT_CLASSIC ? 0 : in->tx, in->ext == CX_WII_EXT_CLASSIC ? 0 : in->ty,
-             s_tickPeriod ? 1.0f / (60.0f * reports()) : 1.0f / 60.0f);
+    const float dt = s_tickPeriod ? 1.0f / (60.0f * reports_of(r)) : 1.0f / 60.0f;
+    shake_run(n, in->buttons, dt);
+    tilt_run(&s_tiltMo[n], in->ext == CX_WII_EXT_CLASSIC ? 0 : in->tx, in->ext == CX_WII_EXT_CLASSIC ? 0 : in->ty, dt);
     if (mode < 0x30 || mode > 0x3D) return;
     memset(rep, 0, sizeof(rep));
     buttons_now(s, n, rep);
@@ -1807,7 +1810,8 @@ static void data_report(CxSystem *s, int n)
         len += ext;
     }
     if (len > sizeof(rep)) len = sizeof(rep);
-    if (!r->continuous && len == r->lastLen && !memcmp(rep, r->lastReport, len)) return;
+    /* without a steady stream only a change is sent; the sensors of a real remote and of a Nunchuk never say the same twice */
+    if (!r->continuous && !accel && !ir && !(ext && r->ext == CX_WII_EXT_NUNCHUK) && len == r->lastLen && !memcmp(rep, r->lastReport, len)) return;
     if (s_aclCount > 4) return;
     p = input(n, (u8)mode, len);
     if (p) memcpy(p, rep, len);
@@ -1891,6 +1895,8 @@ void cx_wii_bt_field(CxSystem *s)
             const CxWiiInput *in = wii_in(s, n);
             int want = in->ext >= 0 && in->ext < CX_WII_EXT_COUNT ? in->ext : 0;
             float px = in->px / 32767.0f, py = in->py / 32767.0f, k = g_cxWiiPtrStep, ky = g_cxWiiPtrStep;
+            const int turn = g_cxWiiPtrWide > 110; /* behind the edge of the screen the hand can go on turning: a game with a MotionPlus asks where the hand is, not only what it points at */
+            const float wide = g_cxWiiPtrWide / 100.0f, tall = turn ? wide * 1.25f : 1.1f;
             if (g_cxWiiMplus)
             {
                 float sec = s_tickPeriod ? (float)s_tickPeriod / (float)cx_hz() : 1.0f / 60.0f;
@@ -1901,7 +1907,7 @@ void cx_wii_bt_field(CxSystem *s)
             {
                 float sec = s_tickPeriod && g_cxWiiMplus ? (float)s_tickPeriod / (float)cx_hz() : 1.0f / 60.0f;
                 float a = sec / (sec + 0.05f), ox = r->ptrX, oy = r->ptrY;
-                r->ptrX += (px - r->ptrX) * a;
+                r->ptrX += (px * (turn ? 2.0f : 1.0f) - r->ptrX) * a;
                 r->ptrY += (py - r->ptrY) * a;
                 s_ptrVel[n][0] = (r->ptrX - ox) / sec;
                 s_ptrVel[n][1] = (r->ptrY - oy) / sec;
@@ -1912,10 +1918,16 @@ void cx_wii_bt_field(CxSystem *s)
                 r->ptrY += py * (py < 0 ? -py : py) * ky;
                 s_ptrVel[n][0] = s_ptrVel[n][1] = 0;
             }
-            if (r->ptrX < -1.1f) r->ptrX = -1.1f;
-            if (r->ptrX > 1.1f) r->ptrX = 1.1f;
-            if (r->ptrY < -1.1f) r->ptrY = -1.1f;
-            if (r->ptrY > 1.1f) r->ptrY = 1.1f;
+            if (turn && !in->ptrAbs) /* what the MotionPlus feels of it: nothing more as soon as the hand is at its limit */
+            {
+                const float sec = s_tickPeriod ? (float)s_tickPeriod / (float)cx_hz() : 1.0f / 60.0f, dx = px * (px < 0 ? -px : px) * k, dy = py * (py < 0 ? -py : py) * ky;
+                s_ptrVel[n][0] = (dx > 0 && r->ptrX > wide ? dx - (r->ptrX - wide) : dx < 0 && r->ptrX < -wide ? dx - (r->ptrX + wide) : dx) / sec;
+                s_ptrVel[n][1] = (dy > 0 && r->ptrY > tall ? dy - (r->ptrY - tall) : dy < 0 && r->ptrY < -tall ? dy - (r->ptrY + tall) : dy) / sec;
+            }
+            if (r->ptrX < -wide) r->ptrX = -wide;
+            if (r->ptrX > wide) r->ptrX = wide;
+            if (r->ptrY < -tall) r->ptrY = -tall;
+            if (r->ptrY > tall) r->ptrY = tall;
             MotionPlus *m = &s_mp[n];
             if (!!g_cxWiiMplus != m->on)
             {

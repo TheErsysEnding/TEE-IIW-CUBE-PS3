@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "../system/cx_hle_thp.h"
 #include "../system/cx_profile.h"
+#include "../system/cx_region.h"
 #include "../system/cx_split.h"
 #include "cx_hw.h"
 
@@ -397,6 +398,11 @@ static void apply_profile(CxSystem *s, u32 rev)
                 db & CX_DOLPHIN_XFB_RAM ? " XFB in RAM" : "", db & CX_DOLPHIN_EFB_RAM ? " EFB copies in RAM" : "",
                 db & CX_DOLPHIN_MMU ? " MMU" : "", db & CX_DOLPHIN_DSP_LLE ? " DSP low level" : "",
                 db & CX_DOLPHIN_SINGLE_CORE ? " single core" : "", db & CX_DOLPHIN_FP_EXACT ? " exact FP" : "");
+    {
+        char lines[160];
+        cx_game_profile_lines(s->gameId, lines, sizeof(lines));
+        CX_INFO("[profile] %.6s: %s", s->gameId, lines);
+    }
     g_cxDolphinFlags = db;
     g_cxFprf = cx_game_profile(s->gameId)->fprf || (db & CX_DOLPHIN_FPRF);
     g_cxBboxEnable = g_cxBboxForce >= 0 ? g_cxBboxForce : cx_game_profile(s->gameId)->bbox || (db & CX_DOLPHIN_BBOX);
@@ -436,6 +442,7 @@ int cx_system_boot_disc(CxSystem *s, CxDisc *disc)
         if (!r)
         {
             apply_profile(s, s->bus.ram[7]);
+            cx_region_boot(s);
             cx_thp_find(s);
             if (g_cxThpPc) CX_INFO("[boot] THPVideoDecode at %08X: movies decoded natively", g_cxThpPc);
         }
@@ -533,6 +540,7 @@ int cx_system_boot_disc(CxSystem *s, CxDisc *disc)
     if (cx_system_run_function(s, close)) return -1;
     c->pc = c->npc = c->gpr[3];
     CX_INFO("[boot] game entry %08X, %llu cycles in the apploader", c->pc, (unsigned long long)c->cycles);
+    cx_region_boot(s);
     cx_thp_find(s);
     if (g_cxThpPc) CX_INFO("[boot] THPVideoDecode at %08X: movies decoded natively", g_cxThpPc);
     return 0;

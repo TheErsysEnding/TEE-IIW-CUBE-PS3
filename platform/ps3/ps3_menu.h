@@ -9,7 +9,7 @@
 
 /* The title for the XMB is in the Makefile: both have to be changed */
 #define MENU_NAME "TEE IIW CUBE"
-#define MENU_VERSION "V0.1.4.1"
+#define MENU_VERSION "V0.1.5"
 
 /* What it shows and what a button does. It neither knows the pads nor the RSX: main.cpp gives it what was pressed and does what it asks for */
 enum MenuKey /* the same bits as Ps3UiBtn */
@@ -18,10 +18,11 @@ enum MenuKey /* the same bits as Ps3UiBtn */
     MENU_KEY_TRIANGLE = 128, MENU_KEY_START = 512, MENU_KEY_L1 = 1024, MENU_KEY_R1 = 2048
 };
 enum MenuAsk { MENU_NOTHING, MENU_PLAY, MENU_SCAN, MENU_TEST, MENU_CHANGED /* a setting */, MENU_RESUME, MENU_LEAVE };
+enum MenuSound { MENU_QUIET, MENU_LOWER, MENU_HIGHER, MENU_CHOSEN, MENU_WENT_BACK, MENU_REFUSED }; /* what a button did, for the ear. The first two: the selection or a value went to the left or down, to the right or up */
 enum MenuScreen { MENU_LIBRARY, MENU_CONTROLS, MENU_SETTINGS, MENU_PAUSE };
 /* How a Wii Remote is held: what the buttons and the sticks of a controller are for the game */
 enum MenuHold { HOLD_SIDEWAYS, HOLD_NUNCHUK, HOLD_POINTING, HOLD_CLASSIC, HOLDS };
-enum { COVER_W = 104, COVER_H = 146, BIG_W = 254, BIG_H = 356 };
+enum { COVER_W = 104, COVER_H = 146, BIG_W = 254, BIG_H = 356, FPS_W = 176, FPS_H = 40 };
 
 struct MenuGame
 {
@@ -31,13 +32,13 @@ struct MenuGame
     u64  bytes;
     u32  played;                    /* when, in seconds of this time zone. 0 = never */
     u32  tint;                      /* the colour of the screen while it is chosen */
-    u32 *cover, *big;               /* COVER_W x COVER_H, BIG_W x BIG_H; NULL without a picture */
+    u32 *cover, *big;               /* ui_pixels() of COVER_W x COVER_H and BIG_W x BIG_H; NULL without a picture */
     int  known;                     /* 1: the disc was read, -1: that did not work */
     int  looked;                    /* for a cover */
     int  wants, hold;               /* MenuHold: what a Wii game is made for; what the player chose, -1 = that */
 };
 
-struct MenuSet { int shape, fps, volume, tilt, shake, cpu, draw; }; /* which of the choices */
+struct MenuSet { int shape, fps, volume, tilt, shake, cpu, draw, language; }; /* which of the choices */
 
 struct Menu
 {
@@ -60,15 +61,16 @@ struct Menu
 };
 
 void menu_init(Menu *m);
-int  menu_press(Menu *m, u32 key);
+int  menu_press(Menu *m, u32 key, int *sound); /* sound: MenuSound. The note has to be empty before it */
 /* The movement test on the page of the controls. 1: it goes on, 2: it has just ended */
 int menu_test(Menu *m, float seconds);
 /* Which movement the player makes now, 0: none */
 int menu_test_step(const Menu *m);
 int  menu_fade(Menu *m);            /* a step to the colour of the game. 0 = it is there */
-void menu_draw(const Menu *m, u32 *px);
-void menu_draw_start(u32 *px, float left, int whole); /* the picture at the start. left: this part of its time; whole: not only that is another one */
-void menu_draw_fps(u32 *px, int w, int h, u32 rate, u32 speed);
+/* These write down a picture for ui_rows(). The first two return the colour of the wall that belongs behind it, 0: the game shows through */
+u32  menu_draw(const Menu *m);
+u32  menu_draw_start(float left);   /* the picture at the start. left: this part of its time */
+void menu_draw_fps(u32 rate, u32 speed); /* FPS_W x FPS_H */
 const MenuGame *menu_game(const Menu *m);
 int  menu_hold(const MenuGame *g);  /* MenuHold */
 std::vector<int> menu_list(const Menu *m);

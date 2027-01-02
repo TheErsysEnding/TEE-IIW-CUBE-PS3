@@ -24,7 +24,9 @@ void ps3_video_blit_rgb24(const u8 *rgb, u32 srcW, u32 srcH);
 
 void ps3_video_end_frame(void);
 void ps3_video_shape(int shape); /* of the games: 0 = as they are, 1 = 16:9, 2 = 4:3 */
-void ps3_video_show_menu(const u32 *px, int over); /* 1280 x 720 pixels. NULL: the last ones again; over: what is below shows through */
+/* The picture that has been written down with ui_begin() and so on. room: for 64 rows of it, NULL: it is still the last one. wall: the cubes come behind it (this is their colour,
+ * all over the screen), 0: what is there already shows through. Returns how many rows had to be drawn */
+int  ps3_video_show_menu(u32 *room, u32 wall);
 void ps3_video_show_fps(u32 rate, u32 speed);
 
 #endif

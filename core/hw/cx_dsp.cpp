@@ -445,8 +445,11 @@ static void ax_mail(CxSystem *s, u32 mail)
     }
 }
 
+u32 g_cxDspMails;
+
 static void mail_to_dsp(CxSystem *s, u32 mail)
 {
+    g_cxDspMails++;
     if (g_cxDspLog > 0)
     {
         g_cxDspLog--;
@@ -511,12 +514,20 @@ static void aram_dma(CxSystem *s)
         }
     }
     else
-    for (i = 0; i < count; i++)
     {
-        u32 a = (ar + i) & 0x03FFFFFF;
-        if (a >= 0x01000000) continue;
-        if (toRam) *cx_ram(s, mm + i) = d->aram[a];
-        else d->aram[a] = *cx_ram(s, mm + i);
+        /* With this size in the register the first 4 MB are written 4 MB further on as well. That is how the library of the first games (before December 2001) sees that there are 16 MB;
+         * it took them for 32, and what a game kept in the upper half was lost. Behind the 16 MB there is nothing, which reads as 0 */
+        const int twice = (d->aramInfo & 15) == 4;
+        for (i = 0; i < count; i++)
+        {
+            u32 a = (ar + i) & 0x03FFFFFF;
+            if (toRam) *cx_ram(s, mm + i) = a < 0x01000000 ? d->aram[a] : 0;
+            else if (a < 0x01000000)
+            {
+                d->aram[a] = *cx_ram(s, mm + i);
+                if (twice && a < 0x00400000) d->aram[a + 0x00400000] = d->aram[a];
+            }
+        }
     }
     if (toRam) cx_bus_mark(&s->bus, mm & 0x01FFFFE0, count);
     if (toRam && g_cxSplitOn) cx_split_bulk(s, mm & 0x01FFFFE0, count);

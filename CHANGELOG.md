@@ -1,5 +1,17 @@
 # Changes
 
+## V0.1.5 (not released yet, see [NEXT_STEPS.md](NEXT_STEPS.md))
+
+- The recompiler keeps its code in the program itself and does not need memory from PS3MAPI. This should help on HEN, but
+  nobody has tried it there yet.
+- The menu is drawn in the resolution of the TV, with sharp letters, and has sounds.
+- New settings: the language of the games, and a careful recompiler for finding faults.
+- The HOME menu of Super Mario Galaxy runs at full speed. "Wii Menu" leads back to the library.
+- GameCube games can restart themselves. Games that expect more sound memory have it.
+- A memory card file that is damaged is kept under another name. The log says what a game does with its card.
+- RVZ files that were made from NKit files, and films with restart marks.
+- From HarissaCube 0.2.1, changed for the PS3: settings for games of all regions, and a first version of Wii MotionPlus.
+
 ## V0.1.4.1 (31 December 2026)
 
 - Sound: no more ticking. It came three times a second from the second game on that was played without leaving the

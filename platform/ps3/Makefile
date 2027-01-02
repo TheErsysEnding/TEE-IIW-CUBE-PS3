@@ -24,7 +24,7 @@ SFOXML   := sfo.xml
 ICON0    := ICON0.PNG
 
 TARGET    := harissacube_ps3
-TITLE     := TEE IIW CUBE V0.1.4.1
+TITLE     := TEE IIW CUBE V0.1.5
 APPID     := HCUBE0001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 BUILDDIR  := build
@@ -64,7 +64,7 @@ SPU_LDFLAGS := -L$(PSL1GHT)/spu/lib -lsputhread -s
 
 # Source lists
 CORE_CPP := $(wildcard $(ROOT)/core/*/*.cpp)
-PS3_CPP  := main.cpp ps3_menu.cpp ps3_ui.cpp ps3_font.cpp ps3_library.cpp ps3_title.cpp ps3_motion.cpp ps3_blocks.cpp ps3_video.cpp ps3_draw.cpp ps3_rsx.cpp ps3_gx.cpp ps3_gx_fp.cpp ps3_gx_vp.cpp ps3_gx_vtx.cpp ps3_gxs.cpp ps3_gxs_spe.cpp ps3_pad.cpp ps3_audio.cpp ps3_spe.cpp ps3_dsp.cpp ps3_thp.cpp ps3_disc.cpp ps3_jit.cpp ps3_fault.cpp ps3_mem.cpp
+PS3_CPP  := main.cpp ps3_menu.cpp ps3_ui.cpp ps3_font.cpp ps3_library.cpp ps3_title.cpp ps3_motion.cpp ps3_blocks.cpp ps3_card.cpp ps3_clicks.cpp ps3_video.cpp ps3_draw.cpp ps3_rsx.cpp ps3_gx.cpp ps3_gx_fp.cpp ps3_gx_vp.cpp ps3_gx_vtx.cpp ps3_gxs.cpp ps3_gxs_spe.cpp ps3_pad.cpp ps3_audio.cpp ps3_spe.cpp ps3_dsp.cpp ps3_thp.cpp ps3_disc.cpp ps3_jit.cpp ps3_fault.cpp ps3_mem.cpp
 
 ZLIB_C := \
 	$(ROOT)/third_party/zlib/adler32.c \

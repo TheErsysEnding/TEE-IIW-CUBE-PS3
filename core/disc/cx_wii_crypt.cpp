@@ -142,10 +142,9 @@ static u8 *slot_claim(CxWiiCrypt *c, u64 sector)
 int cx_wii_crypt_read(CxDisc *d, u64 partDataOffset, u64 offset, u8 *out, u32 len)
 {
     CxWiiCrypt *c = crypt_get(d);
-    const CxAesKey *key;
+    const CxAesKey *key = NULL;
     if (!c || (partDataOffset & (SECTOR - 1))) return -1;
-    key = crypt_key(d, c, partDataOffset);
-    if (!key) return -1;
+    if (!d->noCrypt && (key = crypt_key(d, c, partDataOffset)) == NULL) return -1;
     while (len)
     {
         u64 s = offset / DATA;
@@ -179,13 +178,14 @@ int cx_wii_crypt_read(CxDisc *d, u64 partDataOffset, u64 offset, u8 *out, u32 le
                 part[parts].from = b + in;
                 part[parts++].n = n;
             }
-            if (g_cxAesHelper) g_cxAesHelper->start(key, src + 0x3D0, src + HASHES, b, DATA);
+            if (!key) memcpy(b, src + HASHES, DATA);
+            else if (g_cxAesHelper) g_cxAesHelper->start(key, src + 0x3D0, src + HASHES, b, DATA);
             else cx_aes_cbc_decrypt(key, src + 0x3D0, src + HASHES, b, DATA);
             offset += n;
             out += n;
             len -= n;
         }
-        if (g_cxAesHelper && g_cxAesHelper->finish())
+        if (key && g_cxAesHelper && g_cxAesHelper->finish())
         {
             for (k = 0; k < SLOTS; k++) c->slotSector[k] = ~(u64)0;
             return -1;

@@ -12,5 +12,6 @@ void lib_choose(Menu *m, const std::string &path);  /* the shelf in order, last 
 int  lib_cover(Menu *m);        /* loads the next cover, the one of the chosen game first. 0 = all games have been looked at */
 void lib_covers_free(Menu *m);  /* a game needs the memory */
 int  lib_clock(Menu *m);        /* 1: the time to show is another one */
+int  lib_language(const Menu *m, const char *id, int wii); /* which language the console this game thinks it runs on is set to */
 void lib_read_disc(MenuGame *g); /* ps3_title.cpp */
 #endif

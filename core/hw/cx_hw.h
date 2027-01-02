@@ -397,6 +397,8 @@ void cx_system_run(CxSystem *s, u64 cycles);
 void cx_pi_set_interrupt(CxSystem *s, u32 cause, int set);
 void cx_pi_map(CxSystem *s);
 void cx_pi_reset(CxSystem *s);
+/* The game has reset its console or left it: 1 the game on the disc would begin anew, 2 the menu of the console would appear. Whoever runs the emulator has to do that and to clear this */
+extern int g_cxLeaveAsked;
 
 void cx_vi_map(CxSystem *s);
 void cx_vi_reset(CxSystem *s);
@@ -418,9 +420,14 @@ u32 cx_si_poll_lines(const CxSystem *s);
 
 void cx_exi_map(CxSystem *s);
 void cx_exi_reset(CxSystem *s);
+/* 0: the card in this file, or a new one if there is no such file. 1: the file is there but cannot be used as a card, so there is an empty one in the slot, and the file is what it was
+ * until something is written to that one. -1: no memory, no card */
 int cx_memcard_insert(CxSystem *s, int slot, const char *path);
 int cx_memcard_flush(CxSystem *s, int slot);
 extern int g_cxCardLog;
+extern void (*g_cxCardHook)(CxSystem *s, int slot, u32 cmd, u32 addr, u32 bytes); /* is told what goes on with a memory card */
+extern u32 g_cxDspMails; /* so many has the game sent to the sound processor */
+extern int g_cxSramLanguage;
 extern int g_cxDiLog;
 typedef struct CxDiscStat
 {

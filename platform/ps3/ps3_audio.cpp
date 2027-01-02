@@ -12,6 +12,7 @@
 
 #include "../../core/common/cx_endian.h"
 #include "../../core/common/cx_log.h"
+#include "ps3_clicks.h"
 
 #define RING_FRAMES 16384u
 #define RING_MASK   (RING_FRAMES - 1u)
@@ -29,6 +30,53 @@ static volatile float     s_volume = 1.0f;
 static volatile int       s_fresh = 0;
 static int                s_inited = 0;
 
+/* ---- what is heard in the menu: up to four sounds at once */
+enum { VOICES = 4 };
+static volatile u32 s_asked, s_ask[VOICES];  /* so many of them have been asked for, and the last four: which (from bit 20 on), and how far it goes with each frame, 65536 a sample */
+struct Clicks
+{
+    u32 begun;                               /* so many of them have begun */
+    struct { const s16 *from; u32 at, end, step; } voice[VOICES];
+};
+
+void ps3_audio_click(int which, int percent)
+{
+    static const int UNEVEN[3] = { 0, 13, -10 }; /* in a thousand: nobody does it twice the same way */
+    const u32 n = s_asked;
+    s_ask[n % VOICES] = (u32)which << 20 | (u32)(32768 * percent / 100 * (1000 + UNEVEN[n % 3]) / 1000);
+    __asm__ __volatile__("lwsync" : : : "memory");
+    s_asked = n + 1;
+}
+
+static void clicks_mix(struct Clicks *c, float *dst, float volume)
+{
+    const u32 asked = s_asked;
+    u32 v, i;
+    __asm__ __volatile__("lwsync" : : : "memory");
+    for (; c->begun != asked; c->begun++)
+    {
+        const u32 a = s_ask[c->begun % VOICES];
+        c->voice[c->begun % VOICES].from = g_clicks[a >> 20].at;
+        c->voice[c->begun % VOICES].at = 0;
+        c->voice[c->begun % VOICES].end = (g_clicks[a >> 20].n - 1u) << 16;
+        c->voice[c->begun % VOICES].step = a & 0xFFFFFu;
+    }
+    volume *= 1.0f / (32768.0f * 32768.0f);
+    for (v = 0; v < VOICES; v++)
+    {
+        const s16 *const from = c->voice[v].from;
+        u32 at = c->voice[v].at;
+        for (i = 0; i < AUDIO_BLOCK_SAMPLES && at < c->voice[v].end; i++, at += c->voice[v].step)
+        {
+            const s16 *const p = from + (at >> 16);
+            const float x = (float)(p[0] * 32768 + (p[1] - p[0]) * (int)(at >> 1 & 32767)) * volume;
+            dst[i * 2u] += x;
+            dst[i * 2u + 1u] += x;
+        }
+        c->voice[v].at = at;
+    }
+}
+
 /* ---- what the PS3 fetches: a block of 256 frames every 5.33 ms ----
  * There are eight places for them in a row. As much as is in store is written there at once, up to AHEAD blocks: then nobody hears it when this thread is woken up late, for whatever reason. A block
  * for which there is not enough is only a stopgap, and made anew each time until it is fetched.
@@ -43,6 +91,7 @@ struct Out
     u32 waited;             /* so many blocks since then with something in store */
     float last[2];          /* what was heard last */
     struct { u32 end, back, at; float loud, step[2]; } echo; /* the piece: where its end is in the ring, how long it is, where we are; loud: 0 = silence; step: what is left of the difference where it began anew */
+    struct Clicks clicks;
 };
 static struct Out s_heard;                                  /* before the block that is fetched next */
 static struct { struct Out out; int final; } s_made[AHEAD]; /* after each of those that are written */
@@ -249,6 +298,7 @@ static void blocks_fill(u32 next)
         struct Out *const o = &s_made[k].out;
         *o = k ? s_made[k - 1].out : s_heard;
         s_made[k].final = sound_block(o, dst, wr, volume, !k);
+        clicks_mix(&o->clicks, dst, volume);
     }
     s_ready = AHEAD;
     s_rd = s_made[0].out.rd;

@@ -6,6 +6,7 @@
 #define CX_JIT_INTERNAL_H
 
 #include "cx_jit.h"
+#include "../mem/cx_bus.h"
 
 #if CX_JIT_WIDE
 /* There can be 65536 of them, and with each the memory has to be asked: what is looked at together is in the first half of a line of the cache. 192 bytes */
@@ -121,6 +122,12 @@ enum { CX_PHASE_MAX = 48 };
 int cx_jit_hle_phasemark(CxJit *j, u32 pc, u32 index);
 int cx_jit_phasemark_pc(u32 pc);
 extern u32 g_cxPhaseN;
+extern int g_cxJitMem2;
+/* What is compiled: code in MEM1, and in Wii mode what a game or a menu loads into MEM2 (the HOME Menu of Super Mario Galaxy lies there) */
+static CX_INLINE int cx_jit_code_ram(u32 phys)
+{
+    return phys < CX_RAM_ALLOC || (g_cxWii && g_cxJitMem2 && phys >= CX_MEM2_BASE && phys - CX_MEM2_BASE < CX_MEM2_SIZE);
+}
 int cx_jit_hle_drawskip(CxJit *j, u32 pc, u32 index);
 const u32 *cx_jit_loop_simpyuv_words(u32 *count);
 int cx_jit_hle_loop_simpyuv(CxJit *j, u32 pc, u32 index);

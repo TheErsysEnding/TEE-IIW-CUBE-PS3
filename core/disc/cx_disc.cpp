@@ -28,7 +28,6 @@ CxDisc::~CxDisc()
 
 int CxDisc::ReadWii(u64 partDataOffset, u64 offset, u8 *out, u32 len)
 {
-    if (wiiPlain) return cx_disc_inner_read(this, partDataOffset + offset, out, len);
     return cx_wii_crypt_read(this, partDataOffset, offset, out, len);
 }
 
@@ -222,12 +221,15 @@ CxDisc *cx_disc_open(const char *path, char *err, size_t errSize)
     if (d->format != CX_DISC_RVZ && d->format != CX_DISC_WIA)
     {
         u8 magic[4];
-        if (d->size >= 0x50000 && !d->Read(0x18, magic, 4) && cx_load_be32(magic) == 0x5D1C9EA3u)
+        if (d->size >= 0x50000 && !d->Read(0x18, magic, 4) && cx_load_be32(magic) == 0x5D1C9EA3u) d->wii = 1;
+    }
+    if (d->wii)
+    {
+        u8 flags[2]; /* also in an RVZ or WIA: made from an NKit image it holds the same plain data, and no table of its own for the partitions */
+        if (!d->Read(0x60, flags, 2))
         {
-            u8 flags[2];
-            d->wii = 1;
-            /* 0x60: no hashes, 0x61: not encrypted; both are 0 on a real disc */
-            if (!d->Read(0x60, flags, 2) && flags[0] && flags[1]) d->wiiPlain = 1;
+            d->noHashes = flags[0] != 0;
+            d->noCrypt = flags[1] != 0;
         }
     }
     return d;
@@ -235,7 +237,7 @@ CxDisc *cx_disc_open(const char *path, char *err, size_t errSize)
 
 int cx_disc_needs_key(const CxDisc *d)
 {
-    return d->wii && !d->wiiPlain && d->format != CX_DISC_RVZ && d->format != CX_DISC_WIA;
+    return d->wii && !d->noHashes && !d->noCrypt && d->format != CX_DISC_RVZ && d->format != CX_DISC_WIA;
 }
 
 void cx_disc_close(CxDisc *d)
@@ -290,6 +292,8 @@ int cx_disc_inner_read(CxDisc *d, u64 offset, void *out, u32 len)
 int cx_disc_inner_read_wii(CxDisc *d, u64 partDataOffset, u64 offset, void *out, u32 len)
 {
     if (!d->wii || offset + len < offset) return -1;
+    if (d->noHashes) return partDataOffset + offset < offset ? -1 : cx_disc_inner_read(d, partDataOffset + offset, out, len);
+    if (d->noCrypt) return cx_wii_crypt_read(d, partDataOffset, offset, (u8 *)out, len);
     return d->ReadWii(partDataOffset, offset, (u8 *)out, len);
 }
 

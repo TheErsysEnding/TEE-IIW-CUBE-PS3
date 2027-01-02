@@ -1,5 +1,6 @@
 // HarissaCube - GameCube and Wii emulator for the Xbox 360
 // Copyright (C) 2026 Mohamed Aymen
+// Changed for the PS3 in December 2026 by TheErsysEnding (TEE IIW CUBE)
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cx_hw.h"
 #include "../system/cx_split.h"
@@ -19,6 +20,8 @@ enum
 static const char s_iplNtsc[] = "(C) 1999-2001 Nintendo.  All rights reserved.(C) 1999 ArtX Inc.  All rights reserved.";
 static const char s_iplPal[] =
     "(C) 1999-2001 Nintendo.  All rights reserved.(C) 1999 ArtX Inc.  All rights reserved.PAL  Revision 1.0  ";
+
+int g_cxSramLanguage; /* as the owner of a European console sets it: 0 English, 1 German, 2 French, 3 Spanish, 4 Italian, 5 Dutch */
 
 static void sram_checksums(u8 *sram)
 {
@@ -51,6 +54,7 @@ void cx_exi_reset(CxSystem *s)
         if (s->ntsc) memcpy(rom, s_iplNtsc, sizeof(s_iplNtsc));
         else memcpy(rom, s_iplPal, sizeof(s_iplPal));
     }
+    e->sram[0x16] = (u8)g_cxSramLanguage;
     e->sram[0x17] = 0x20 | 0x08 | 0x04;
     memcpy(e->sram + 0x18, "DOLPHINSLOTA", 12);
     memcpy(e->sram + 0x24, "DOLPHINSLOTB", 12);

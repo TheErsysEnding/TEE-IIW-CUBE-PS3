@@ -407,9 +407,9 @@ int tex_unit(u32 m)
             if (e->stale) return wanted(m, place, key, GXS_WHY_PARTS);
             if (e->checked != g_rsx.frame || e->inval != inval)
             {
-                const u32 gen = s_gen[g_boot.texGen >> 2 & 3];
+                const u32 gen = s_gen[g_boot.texGen >> 2 & 3], turn = g_rsx.frame + (addr >> 5), last = e->checked + (addr >> 5); /* tex_check() */
                 if (!same(contents_quick(addr, format, bytes), *(const W *)e->quick)) return wanted(m, place, key, GXS_WHY_CONTENTS);
-                if ((e->gen != gen || !((g_rsx.frame + (addr >> 5)) & 15)) && !same(contents_full(addr, bytes), *(const W *)e->full))
+                if ((e->gen != gen || !(turn & 15) || (turn ^ last) >> 4) && !same(contents_full(addr, bytes), *(const W *)e->full))
                     return wanted(m, place, key, GXS_WHY_CONTENTS);
                 e->checked = g_rsx.frame;
                 e->gen = gen;

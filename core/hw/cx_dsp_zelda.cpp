@@ -1,5 +1,6 @@
 // HarissaCube - GameCube and Wii emulator for the Xbox 360
 // Copyright (C) 2026 Mohamed Aymen
+// Changed for the PS3 in December 2026 by TheErsysEnding (TEE IIW CUBE)
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cx_hw.h"
 
@@ -151,6 +152,7 @@ static void run_pending(CxSystem *s)
             return;
         case 0x0C:
             if (z->flags & (SUPPORTS_GBA_CRYPTO | WEIRD_CMD_0C)) read32(z);
+            if (!(z->flags & SUPPORTS_GBA_CRYPTO) && (z->flags & WEIRD_CMD_0C)) read32(z);
             send_ack(s, 0, (u16)sync);
             break;
         case 0x0D:

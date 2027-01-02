@@ -29,6 +29,14 @@
 
 enum { FAST_PAGES = 1u << 15 };
 static u32 s_pages = CX_RAM_ALLOC >> 12, s_lines = CX_RAM_ALLOC >> 5;
+int g_cxJitMem2 = 1;
+static int s_mem2Code; /* something of MEM2 has been compiled since the last reset */
+
+/* The page of an address in the lists of the compiled blocks. With little memory they have no room for the hole between the two banks */
+static CX_INLINE u32 page_of(u32 phys)
+{
+    return g_cxLowMem && phys >= CX_MEM2_BASE ? (CX_RAM_ALLOC >> 12) + ((phys - CX_MEM2_BASE) >> 12) : phys >> 12;
+}
 
 static u32 hash_of(u32 pc) { return ((pc >> 2) ^ (pc >> 18)) & (CX_JIT_HASH_SIZE - 1); }
 
@@ -77,6 +85,8 @@ void cx_jit_reset(CxJit *j)
     memset(j->hash, 0, sizeof(j->hash));
     memset(j->pageHead, 0, s_pages * sizeof(CxJitBlock *));
     memset(j->codeMap, 0, s_lines * sizeof(u16));
+    if (s_mem2Code && s_lines <= CX_MEM2_BASE >> 5) memset(j->codeMap + (CX_MEM2_BASE >> 5), 0, (CX_MEM2_SIZE >> 5) * sizeof(u16));
+    s_mem2Code = 0;
     memset(j->segHead, 0, s_pages * sizeof(u32));
     j->segRefCount = 0;
     j->segFree = 0;
@@ -587,9 +597,8 @@ static void vm_release(CxSystem *sys)
 }
 
 /*
- * One counter for each 32-byte line of RAM. In Wii mode they span both banks and the hole between them, 20 MB, although only
- * code in MEM1 is ever compiled. With little memory the hole stays empty; the lines of MEM2 are there because every checked
- * store reads its counter.
+ * One counter for each 32-byte line of RAM. In Wii mode they span both banks and the hole between them, 20 MB. With little
+ * memory the hole stays empty.
  */
 static u16 *code_map_alloc(CxJit *j)
 {
@@ -735,11 +744,12 @@ static int jit_init(CxSystem *sys, void *execMem, u32 size, void (*flushIcache)(
     j->links = (CxJitLink *)big_zalloc((size_t)j->linkCap * sizeof(CxJitLink));
     j->segRefCap = j->blockCap * (g_cxLowMem ? 2 : CX_JIT_MAX_SEG - 1);
     j->segRefs = (CxJitSegRef *)big_zalloc((size_t)j->segRefCap * sizeof(CxJitSegRef));
-    s_pages = (g_cxLowMem ? (u32)CX_RAM_ALLOC : g_cxRamAlloc) >> 12;
+    s_pages = g_cxLowMem ? (CX_RAM_ALLOC >> 12) + (g_cxWii && g_cxJitMem2 ? CX_MEM2_SIZE >> 12 : 0) : g_cxRamAlloc >> 12;
     s_lines = (g_cxLowMem ? (u32)CX_RAM_ALLOC : g_cxRamAlloc) >> 5;
     j->segHead = (u32 *)calloc(s_pages, sizeof(u32));
     j->pageHead = (CxJitBlock **)calloc(s_pages, sizeof(CxJitBlock *));
     j->codeMap = code_map_alloc(j);
+    if (!secondary) s_mem2Code = 0; /* the last game had one; the map of a GameCube has no place for it */
     j->gatherLimit = 32;
     j->gatherPtr = j->gatherBuf;
     j->niFlush = 1;
@@ -994,6 +1004,7 @@ static void range_map(CxJit *j, u32 phys, u32 insns, int delta)
 {
     u32 a = phys >> 5, e = (phys + insns * 4 - 1) >> 5;
     if (!insns) return;
+    if (phys >= CX_MEM2_BASE) s_mem2Code = 1;
     for (; a <= e; a++) j->codeMap[a] = (u16)(j->codeMap[a] + delta);
 }
 
@@ -1145,24 +1156,25 @@ static void on_code_write(void *ctx, u32 phys, u32 len)
         return;
     }
     code_write_body(j, phys, len);
+    if (g_cxCodeSrc == CX_CODE_SRC_ICFI && s_mem2Code) code_write_body(j, CX_MEM2_BASE, CX_MEM2_SIZE); /* the whole instruction cache: MEM2 too */
 }
 
 static int seg_in_page(const CxJitBlock *b, u32 p)
 {
     u32 k;
     for (k = 0; k < b->nSeg; k++)
-        if ((b->segPhys[k] >> 12) == p) return 1;
+        if (page_of(b->segPhys[k]) == p) return 1;
     return 0;
 }
 
 static void code_write_body(CxJit *j, u32 phys, u32 len)
 {
-    u32 p, last = (phys + len - 1) >> 12;
+    u32 p, last = page_of(phys + len - 1);
 #if CX_JIT_WIDE
     cx_jit_t2_written(j, phys, len);
     if (phys < 0xC1C && phys + len > 0xC00) j->scOff = 1;
 #endif
-    for (p = phys >> 12; p <= last && p < s_pages; p++)
+    for (p = page_of(phys); p <= last && p < s_pages; p++)
     {
         CxJitBlock **link = &j->pageHead[p], *b;
         u32 r;
@@ -1203,7 +1215,7 @@ static void code_write_body(CxJit *j, u32 phys, u32 len)
                     if (j->dropNoRevive) b->noRevive = 1;
                     code_map(j, b, -1);
                     drop_links(j, b);
-                    for (pl = &j->pageHead[b->phys >> 12]; *pl; pl = &(*pl)->pageNext)
+                    for (pl = &j->pageHead[page_of(b->phys)]; *pl; pl = &(*pl)->pageNext)
                         if (*pl == b)
                         {
                             *pl = b->pageNext;
@@ -1257,7 +1269,7 @@ int cx_jit_guard_fail(CxJit *j, u32 pc)
         b->noRevive = 1;
         code_map(j, b, -1);
         drop_links(j, b);
-        for (link = &j->pageHead[b->phys >> 12]; *link; link = &(*link)->pageNext)
+        for (link = &j->pageHead[page_of(b->phys)]; *link; link = &(*link)->pageNext)
             if (*link == b)
             {
                 *link = b->pageNext;
@@ -1317,7 +1329,7 @@ static void drop_moved(CxJit *j, CxJitBlock *b)
     b->valid = 0;
     code_map(j, b, -1);
     drop_links(j, b);
-    for (pl = &j->pageHead[b->phys >> 12]; *pl; pl = &(*pl)->pageNext)
+    for (pl = &j->pageHead[page_of(b->phys)]; *pl; pl = &(*pl)->pageNext)
         if (*pl == b)
         {
             *pl = b->pageNext;
@@ -1354,7 +1366,7 @@ static void seg_refs_add(CxJit *j, CxJitBlock *b)
     u32 k;
     for (k = 0; k < b->nSeg; k++)
     {
-        u32 p = b->segPhys[k] >> 12, r;
+        u32 p = page_of(b->segPhys[k]), r;
         CxJitSegRef *ref;
         if (j->srcWords)
         {
@@ -1378,7 +1390,7 @@ static void seg_refs_add(CxJit *j, CxJitBlock *b)
 
 void cx_jit_add_block(CxJit *j, CxJitBlock *b)
 {
-    u32 h = hash_of(b->pc), page = b->phys >> 12;
+    u32 h = hash_of(b->pc), page = page_of(b->phys);
     b->valid = 1;
     b->codeSum = block_sum(j, b);
     if (j->codeDiag) diag_add(j, b);
@@ -1457,7 +1469,7 @@ static CxJitBlock *block_revive(CxJit *j, CxGekko *c, u32 pc, u32 phys, u32 fpVa
         for (k = 0; k < b->nSeg; k++)
         {
             u32 ph;
-            if (cx_gekko_translate(c, b->segPc[k], 0, 0, &ph) || !cx_bus_is_ram(ph) || (ph & CX_RAM_MASK) != ph) break;
+            if (cx_gekko_translate(c, b->segPc[k], 0, 0, &ph) || !cx_jit_code_ram(ph)) break;
             if (memcmp(ram + ph, j->srcWords + 4 * (size_t)at, 4 * b->segInsns[k])) break;
             if (ph != b->segPhys[k]) moved = 1;
             segPhys[k] = ph;
@@ -1472,8 +1484,8 @@ static CxJitBlock *block_revive(CxJit *j, CxGekko *c, u32 pc, u32 phys, u32 fpVa
         for (k = 0; k < b->nSeg; k++) b->segPhys[k] = segPhys[k];
         b->valid = 1;
         b->gen = 0xFFFFFFFFu;
-        b->pageNext = j->pageHead[phys >> 12];
-        j->pageHead[phys >> 12] = b;
+        b->pageNext = j->pageHead[page_of(phys)];
+        j->pageHead[page_of(phys)] = b;
         seg_refs_add(j, b);
         code_map(j, b, +1);
         if (link != head)
@@ -1492,7 +1504,7 @@ static CxJitBlock *block_revive(CxJit *j, CxGekko *c, u32 pc, u32 phys, u32 fpVa
 int cx_jit_block_at(CxJit *j, u32 pc, u32 phys)
 {
     const CxJitBlock *b;
-    if (j->codeMap && phys < CX_RAM_ALLOC && !j->codeMap[phys >> 5]) return 0;
+    if (j->codeMap && cx_jit_code_ram(phys) && !j->codeMap[phys >> 5]) return 0;
     for (b = j->hash[hash_of(pc)]; b; b = b->hashNext)
         if (b->valid && b->pc == pc && b->phys == phys)
         {
@@ -2716,7 +2728,9 @@ static void poll_note(CxJit *j, u32 pc, u32 phys, u32 v)
     else
     {
         if (!(phys >= 0x0C006000u && phys < 0x0C006040u)) j->pollPc = 0;
-        if (j->pollCharge && ((phys & 0xFFFF0000u) == 0x0C000000u || (g_cxWii && (phys & 0xFF7F0000u) == 0x0D000000u)))
+        /* not the counter of samples: with it and the clock the SDK measures in a loop how the sound hardware starts, and extra time would falsify that */
+        const int counts = phys == 0x0C006C08u || (g_cxWii && (phys & ~0x00800000u) == 0x0D006C08u);
+        if (j->pollCharge && !counts && ((phys & 0xFFFF0000u) == 0x0C000000u || (g_cxWii && (phys & 0xFF7F0000u) == 0x0D000000u)))
         {
             u32 k = ((pc >> 2) ^ (pc >> 7)) & 15, k2 = (k + 5) & 15;
             u32 sig = (u32)j->sys->gpu.fifoBytes + j->sys->gpu.gatherCount + j->gatherLen;
@@ -3559,8 +3573,7 @@ void cx_jit_run_one(CxSystem *sys)
     }
     if (j->t2Ahead && (full & 3) == 3) t2_ahead(j, c);
 #endif
-    if ((c->pc & 3) || cx_gekko_translate(c, c->pc, 0, 0, &phys) || !cx_bus_is_ram(phys) ||
-        (phys & CX_RAM_MASK) != phys)
+    if ((c->pc & 3) || cx_gekko_translate(c, c->pc, 0, 0, &phys) || !cx_jit_code_ram(phys))
     {
         interp_step(j, c);
         return;

@@ -157,7 +157,7 @@ void ps3_rsx_draw_arrays(u32 count);              /* triangles, vertices from 0 
  * Flat drawing on the current target. begin sets all states (z off, no culling);
  * coordinates are pixels of the target, texture coordinates 0..1, colours ARGB.
  */
-enum { RSX_FLAT_OPAQUE = 0, RSX_FLAT_BLEND = 1, RSX_FLAT_COPY = 2 /* alpha as well */ };
+enum { RSX_FLAT_OPAQUE = 0, RSX_FLAT_BLEND = 1, RSX_FLAT_COPY = 2 /* alpha as well */, RSX_FLAT_OVER = 3 /* as BLEND, for colours that have been multiplied by their alpha */ };
 void ps3_rsx_flat_begin(const RsxTexture *t, int smooth, int mode);
 void ps3_rsx_flat_quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 colour);
 void ps3_rsx_flat_end(void);

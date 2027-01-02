@@ -9,6 +9,9 @@ system functions. Files in `core/` that were changed for the PS3 say so at the t
 
 ## The PS3 version
 
+The settings for games of all regions (`core/system/cx_region*`, `cx_profile*`) and parts of the Wii MotionPlus code come from
+HarissaCube 0.2.1 by Mohamed Aymen and were changed for the PS3.
+
 By **TheErsysEnding**, 100% vibecoded with Claude Code: `platform/ps3/`, the second stage of the recompiler
 (`core/jit/cx_jit_t2.*`), the sound effects of the Wii as native code (`core/system/cx_hle_axfx.*`), and the changes in
 `core/`.

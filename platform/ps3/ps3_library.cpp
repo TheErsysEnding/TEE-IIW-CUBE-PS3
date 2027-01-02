@@ -71,7 +71,8 @@ static std::string s_setWas, s_gamesWas;
 
 static struct { const char *name; int MenuSet::*at; int count; } const SETS[] = {
     { "shape", &MenuSet::shape, 3 }, { "fps", &MenuSet::fps, 2 }, { "volume", &MenuSet::volume, 6 }, { "tilt", &MenuSet::tilt, 6 },
-    { "shake", &MenuSet::shake, 2 }, { "cpu", &MenuSet::cpu, 2 }, { "draw", &MenuSet::draw, 2 }
+    { "shake", &MenuSet::shake, 2 }, { "cpu", &MenuSet::cpu, 3 }, { "draw", &MenuSet::draw, 2 },
+    { "language", &MenuSet::language, 7 }
 };
 
 void lib_load(Menu *m)
@@ -463,18 +464,33 @@ static std::string cover_file(const MenuGame &g)
 int lib_cover(Menu *m)
 {
     const std::vector<int> list = menu_list(m);
-    const int n = (int)list.size();
+    const int n = (int)list.size(), sw = ui_pixels(COVER_W), sh = ui_pixels(COVER_H), bw = ui_pixels(BIG_W), bh = ui_pixels(BIG_H);
     Picture p;
     MenuGame *g = NULL;
     std::string file;
-    int i, x = 0, y = 0, w, h;
-    for (i = 0; i < n && !g; i++)
+    enum { NEAR = 60 }; /* so many games to both sides: 121 covers are 113 MB with 1080 rows */
+    int i, k, x = 0, y = 0, w, h;
+    for (i = 0; i < n && i <= 2 * NEAR && !g; i++)
     {
         /* the chosen one, then those around it */
         const int at = m->pick + (i & 1 ? (i + 1) / 2 : -i / 2), k = at < 0 ? at + n : at >= n ? at - n : at;
         if (k >= 0 && k < n && !m->games[list[k]].looked) g = &m->games[list[k]];
     }
     if (!g) return 0;
+    for (k = 0; k < (int)m->games.size(); k++) /* there is not memory enough for all of them when there are many: those that are far away go */
+    {
+        MenuGame *const o = &m->games[k];
+        if (!o->cover) continue;
+        for (i = 0; i < n && list[i] != k; i++) {}
+        if (i < n)
+        {
+            const int d = i > m->pick ? i - m->pick : m->pick - i;
+            if ((d < n - d ? d : n - d) <= NEAR) continue;
+        }
+        pages_free(o->cover);
+        o->cover = o->big = NULL;
+        o->looked = 0;
+    }
     g->looked = 1;
     file = cover_file(*g);
     if (file.empty() || !picture_read(file, &p)) return 1;
@@ -490,13 +506,13 @@ int lib_cover(Menu *m)
         h = w * BIG_H / BIG_W;
         y = (p.h - h) / 2;
     }
-    if (w > 0 && h > 0 && (g->cover = pages_new((COVER_W * COVER_H + BIG_W * BIG_H) * 4, 0)) != NULL)
+    if (w > 0 && h > 0 && (g->cover = pages_new((sw * sh + bw * bh) * 4, 0)) != NULL)
     {
         const u32 *from = p.px + (size_t)y * (size_t)p.w + (size_t)x;
-        g->big = g->cover + COVER_W * COVER_H;
-        ui_scale(from, w, h, p.w, g->big, BIG_W, BIG_H);
-        ui_scale(from, w, h, p.w, g->cover, COVER_W, COVER_H);
-        g->tint = menu_tint(g->big, BIG_W * BIG_H, g->tint);
+        g->big = g->cover + sw * sh;
+        ui_scale(from, w, h, p.w, g->big, bw, bh);
+        ui_scale(from, w, h, p.w, g->cover, sw, sh);
+        g->tint = menu_tint(g->big, bw * bh, g->tint);
     }
     pages_free(p.px);
     return 1;
@@ -532,4 +548,27 @@ int lib_clock(Menu *m)
     m->hour = hour;
     m->minute = minute;
     return 1;
+}
+
+/*
+ * A Wii: 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish, 5 Italian, 6 Dutch, 9 Korean. A GameCube, which has this setting only in Europe: 0 English,
+ * then the same order. The region is the fourth letter of the disc's number, and a game only knows the languages of its region
+ */
+int lib_language(const Menu *m, const char *id, int wii)
+{
+    static const u8 FROM_PS3[] = { 1, 1, 3, 4, 2, 5, 6 }; /* the PS3's own numbers: Japanese, English, French, Spanish, German, Italian, Dutch */
+    int l = m->set.language;
+    if (!l)
+    {
+        s32 now = 1;
+        sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_LANG, &now);
+        l = now >= 0 && now < (s32)sizeof(FROM_PS3) ? FROM_PS3[now] : 1;
+    }
+    switch (id[3])
+    {
+    case 'J': return 0;
+    case 'K': case 'Q': case 'T': return wii ? 9 : 0;
+    case 'E': case 'N': return !wii ? 0 : l == 3 || l == 4 ? l : 1; /* a Wii from America can be set to English, French and Spanish */
+    }
+    return wii ? l : l - 1;
 }

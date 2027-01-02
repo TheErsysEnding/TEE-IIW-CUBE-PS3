@@ -695,10 +695,10 @@ void ps3_rsx_flat_begin(const RsxTexture *t, int smooth, int mode)
 {
     u32 f = smooth ? GCM_TEXTURE_LINEAR : GCM_TEXTURE_NEAREST;
     ps3_rsx_flat_states();
-    if (mode == RSX_FLAT_BLEND)
+    if (mode == RSX_FLAT_BLEND || mode == RSX_FLAT_OVER)
     {
         rsx_set(NV40TCL_BLEND_ENABLE, 1);
-        rsx_set(0x314, GCM_SRC_ALPHA | ((u32)GCM_ONE << 16));
+        rsx_set(0x314, (mode == RSX_FLAT_OVER ? (u32)GCM_ONE : (u32)GCM_SRC_ALPHA) | ((u32)GCM_ONE << 16));
         rsx_set(0x318, GCM_ONE_MINUS_SRC_ALPHA | ((u32)GCM_ONE_MINUS_SRC_ALPHA << 16));
         rsx_set(NV40TCL_BLEND_EQUATION, 0x80068006);
     }

@@ -12,10 +12,10 @@
 #define PS3_JIT_LOADER_BYTES (1024u * 1024u)       /* for the code that reads the vertices */
 
 /*
- * The console only runs code from pages marked executable, and a program cannot make such pages itself: running code from the
- * heap, or from an ELF segment that is also writable, ends the program. (RPCS3 does not check this.) Cobra can make them.
+ * The console only runs code from the text of a program, and a program cannot write there or make other memory of that kind: running code from the
+ * heap, or from an ELF segment that is also writable, ends the program. (RPCS3 does not check this.) Cobra, Mamba and HEN make it possible.
  */
-int   ps3_jit_open(void);   /* 0 when there is memory for code; without it only the interpreter works */
+int   ps3_jit_open(void);   /* 0 when there is memory for code; without it only the interpreter works. For the thread that starts the games */
 void  ps3_jit_close(void);
 void *ps3_jit_code_mem(void);
 void *ps3_jit_loader_mem(void);

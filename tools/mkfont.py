@@ -1,46 +1,44 @@
-# mkfont.py <font.txt> <ps3_font.cpp> : packs the letters of the menu into a source file, four bits a pixel.
-# font.txt is what font.html shows when a browser opens it: it draws the typeface Rubik in eleven sizes
-# Copyright (C) 2026 TheErsysEnding
+# mkfont.py <outline.txt> <ps3_font.cpp> : packs the letters of the menu into a source file, as polygons.
+# outline.txt is what font.html shows when a browser opens it: it draws the typeface Rubik in four weights and follows its edges
+# Copyright (C) 2026 TheErsysEnding. Part of TEE IIW CUBE
 # SPDX-License-Identifier: GPL-2.0-only
 import sys
-t = open(sys.argv[1], encoding='utf-8').read(); t = t[t.index('F 62'):t.index('\nEND')]
-fonts = []
-for l in t.split('\n'):
-    p = l.split()
-    if p[0] == 'F': fonts.append((int(p[1]), int(p[2]), [], [])); assert p[3] == 'true'
-    elif p[0] == 'G':
-        code, adv, left, top, w, h = int(p[1]), float(p[2]), *map(int, p[3:7]); rows = [p[7][i * w:i * w + w] for i in range(h)]
-        while rows and not rows[0].strip('0'): rows.pop(0); top -= 1
-        while rows and not rows[-1].strip('0'): rows.pop()
-        while rows and all(r[0] == '0' for r in rows): rows = [r[1:] for r in rows]; left += 1
-        while rows and all(r[-1] == '0' for r in rows): rows = [r[:-1] for r in rows]
-        fonts[-1][2].append((code, round(adv * 16), left if rows else 0, top if rows else 0, len(rows[0]) if rows else 0, len(rows), rows))
-    elif p[0] == 'K': fonts[-1][3].append((int(p[1]) << 8 | int(p[2]), round(float(p[3]) * 16)))
-bits = bytearray(); G = []; K = []; F = []
-for size, weight, gl, ke in fonts:
-    gl.sort(); ke.sort(); F.append((size, len(G), len(gl), len(K), len(ke)))
-    for c, adv, l, tp, w, h, rows in gl:
-        G.append((len(bits), c, adv, l, tp, w, h))
-        for r in rows:
-            r += '0' * (len(r) & 1); bits += bytes.fromhex(r)
+FACES = [(62, 800), (44, 800), (30, 700), (26, 700), (24, 600), (22, 400), (22, 600), (20, 400), (20, 600), (17, 400), (17, 600)]  # in the order of UiFont
+fonts = {}; at = None
+for l in open(sys.argv[1], encoding='utf-8').read().split('\n'):
+    if l.startswith('W '):
+        p = l.split(); assert p[2] == 'true'; at = fonts[int(p[1])] = ([], [])
+    elif l.startswith('G '):
+        p = l.split(' /'); a = p[0].split()
+        at[0].append((int(a[1]), round(float(a[2]) * 8), [[tuple(map(int, z.split(','))) for z in c.split()] for c in p[1:]]))
+    elif l.startswith('K '):
+        a = l.split(); at[1].append((int(a[1]) << 8 | int(a[2]), round(float(a[3]) * 8)))
+ink = bytearray(); G = []; K = []; W = []; where = {}; most = 0
+s16 = lambda v: (v & 0xFFFF).to_bytes(2, 'big')
+for w in sorted(fonts):
+    gl, ke = fonts[w]; gl.sort(); ke.sort(); where[w] = len(W); W.append((len(G), len(gl), len(K), len(ke)))
+    for code, adv, contours in gl:
+        assert adv < 32768 and len(contours) < 256; G.append((len(ink), code, adv)); ink.append(len(contours)); most = max(most, sum(map(len, contours)))
+        for c in contours:
+            assert 2 < len(c) < 256; ink.append(len(c)); x, y = c[0]; ink += s16(x) + s16(y)
+            for a, b in c[1:]:
+                dx, dy = a - x, b - y; x, y = a, b
+                ink += bytes([dx & 255, dy & 255]) if -128 < dx < 128 and -128 < dy < 128 else b'\x80' + s16(dx) + s16(dy)
     K += ke
-o = '''// HarissaCube PS3 Port - The letters of the menu: Rubik in eleven sizes, drawn beforehand
+def rows(items):
+    o = line = ''
+    for s in items:
+        if len(line) + len(s) > 190: o += line + '\n'; line = ''
+        line += s
+    return o + line + '\n'
+o = '''// HarissaCube PS3 Port - The letters of the menu: Rubik in four weights, as polygons
 // The typeface: Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik), SIL Open Font License 1.1
-// Made by a program, four bits a pixel
+// Made by a program. Everything in 1/1024 of the size of a letter. For each: how many outlines; for each of these: how many corners, where the first one is, and then the ways to the others,
+// 2 bytes each, or 128 and 4 bytes for a long one. What lies inside is to the right
 #include "ps3_ui.h"
 const UiGlyph g_uiGlyphs[] = {
-'''
-line = ''
-for g in G:
-    s = '{%d,%d,%d,%d,%d,%d,%d},' % g
-    if len(line) + len(s) > 190: o += line + '\n'; line = ''
-    line += s
-o += line + '\n};\nconst UiKern g_uiKerns[] = {\n'; line = ''
-for k in K:
-    s = '{%d,%d},' % k
-    if len(line) + len(s) > 190: o += line + '\n'; line = ''
-    line += s
-o += line + '\n};\nconst UiFace g_uiFaces[] = {' + ','.join('{%d,%d,%d,%d,%d}' % f for f in F) + '};\nconst u8 g_uiBits[] = {\n'
-for i in range(0, len(bits), 60): o += ','.join(map(str, bits[i:i + 60])) + ',\n'
-open(sys.argv[2], 'w', newline='\n').write(o + '};\n')
-print(len(G), 'letters', len(K), 'pairs', len(bits), 'bytes of pixels', len(o), 'bytes of source')
+''' + rows('{%d,%d,%d},' % g for g in G) + '};\nconst UiKern g_uiKerns[] = {\n' + rows('{%d,%d},' % k for k in K) + '};\nconst UiWeight g_uiWeights[] = {' + ','.join('{%d,%d,%d,%d}' % w for w in W) \
+    + '};\nconst UiFace g_uiFaces[] = {' + ','.join('{%d,%d}' % (s, where[w]) for s, w in FACES) + '};\nconst u8 g_uiInk[] = {\n'
+for i in range(0, len(ink), 60): o += ','.join(map(str, ink[i:i + 60])) + ',\n'
+open(sys.argv[2], 'w', encoding='utf-8', newline='\n').write(o + '};\n')
+print(len(G), 'letters', len(K), 'pairs', len(ink), 'bytes of outlines, the longest has', most, 'corners;', len(o), 'bytes of source')

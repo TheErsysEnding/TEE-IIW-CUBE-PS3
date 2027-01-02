@@ -1,11 +1,32 @@
-<!doctype html><!-- Draws the letters of the menu for mkfont.py: open this in a browser and save the text it shows as font.txt.
-Copyright (C) 2026 TheErsysEnding, SPDX-License-Identifier: GPL-2.0-only. The typeface is Rubik, SIL Open Font License 1.1 -->
-<meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;700;800&display=block"><pre id="o"></pre><script>
-(async()=>{const F=[[62,800],[44,800],[30,700],[26,700],[24,600],[22,400],[22,600],[20,400],[20,600],[17,400],[17,600]];
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;700;800&display=block"><pre id="o">wait</pre><script>
+// Draws every letter 1024 pixels high and follows its edge: what comes out are the outlines as polygons, in 1/1024 of the size. tools/mkfont.py packs them
+(async()=>{const EM=1024,E=0.7;
 const C=[];for(let i=32;i<127;i++)C.push(i);for(let i=161;i<256;i++)if(i!=173)C.push(i);for(const s of 'ĀāĂăĄąĆćČčĎďĐđĒēĘęĚěĞğĪīİıĹĺĽľŁłŃńŇňŌōŐőŒœŔŕŘřŚśŞşŠšŤťŪūŮůŰűŸŹźŻżŽž–—‘’“”•…™')C.push(s.charCodeAt(0));
 for(const w of [400,600,700,800])await document.fonts.load(w+' 62px Rubik','Aéğş–™');
-const out=[],c=document.createElement('canvas');c.width=c.height=140;const x=c.getContext('2d',{willReadFrequently:true});
-for(const [z,w] of F){x.font=w+' '+z+'px Rubik';x.fontKerning='none';out.push('F '+z+' '+w+' '+document.fonts.check(x.font));
-for(const k of C){const s=String.fromCharCode(k),m=x.measureText(s),l=Math.floor(-m.actualBoundingBoxLeft)-1,r=Math.ceil(m.actualBoundingBoxRight)+1,t=Math.ceil(m.actualBoundingBoxAscent)+1,b=Math.ceil(m.actualBoundingBoxDescent)+1,W=Math.max(1,r-l),H=Math.max(1,t+b);x.clearRect(0,0,140,140);x.fillText(s,-l,t);const d=x.getImageData(0,0,W,H).data;let q='';for(let i=3;i<d.length;i+=4)q+=Math.round(d[i]/17).toString(16);out.push('G '+k+' '+m.width.toFixed(3)+' '+l+' '+t+' '+W+' '+H+' '+q)}
-const P="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:'-";const a={};for(const s of P)a[s]=x.measureText(s).width;x.fontKerning='normal';for(const p of P)for(const q of P){const k=x.measureText(p+q).width-a[p]-a[q];if(Math.abs(k)>=.4)out.push('K '+p.charCodeAt(0)+' '+q.charCodeAt(0)+' '+k.toFixed(2))}}
-document.getElementById('o').textContent=out.join('\n')+'\nEND'})()</script>
+const c=document.createElement('canvas');c.width=1500;c.height=1700;const x=c.getContext('2d',{willReadFrequently:true});
+const cut=(p,a,b,out)=>{ // Douglas and Peucker, a and b are kept
+  const st=[[a,b]],keep=new Set([a,b]);while(st.length){const [i,j]=st.pop(),[x0,y0]=p[i],[x1,y1]=p[j],dx=x1-x0,dy=y1-y0,l=dx*dx+dy*dy;let far=0,at=-1;
+    for(let k=i+1;k<j;k++){let q;const [px,py]=p[k];if(l<1e-9)q=Math.hypot(px-x0,py-y0);else{const t=Math.max(0,Math.min(1,((px-x0)*dx+(py-y0)*dy)/l));q=Math.hypot(px-x0-dx*t,py-y0-dy*t)}if(q>far)far=q,at=k}
+    if(far>E){keep.add(at);st.push([i,at],[at,j])}}
+  return [...keep].sort((m,n)=>m-n).map(k=>p[k])};
+const trace=(d,W,H)=>{ // marching squares over the middles of the pixels, what is covered lies to the left
+  const v=(i,j)=>i<0||j<0||i>=W||j>=H?0:d[(j*W+i)*4+3],nx=new Map(),key=(i,j,e)=>((j+1)*(W+2)+i+1)*2+e, // e 0: on the edge to the right of the middle, 1: on the one below it
+  pt=k=>{const e=k&1,q=k>>1,i=q%(W+2)-1,j=Math.floor(q/(W+2))-1,a=v(i,j),b=e?v(i,j+1):v(i+1,j),t=(127.5-a)/(b-a);return e?[i+.5,j+.5+t]:[i+.5+t,j+.5]};
+  for(let j=-1;j<H;j++)for(let i=-1;i<W;i++){const a=v(i,j)>127?1:0,b=v(i+1,j)>127?1:0,r=v(i+1,j+1)>127?1:0,l=v(i,j+1)>127?1:0,m=a|b<<1|r<<2|l<<3;if(!m||m==15)continue;
+    const T=key(i,j,0),R=key(i+1,j,1),B=key(i,j+1,0),L=key(i,j,1),add=(p,q)=>nx.set(p,q);
+    switch(m){case 1:add(T,L);break;case 2:add(R,T);break;case 3:add(R,L);break;case 4:add(B,R);break;case 6:add(B,T);break;case 7:add(B,L);break;case 8:add(L,B);break;case 9:add(T,B);break;case 11:add(R,B);break;case 12:add(L,R);break;case 13:add(T,R);break;case 14:add(L,T);break;
+      case 5:add(T,L);add(B,R);break;case 10:add(R,T);add(L,B);break}}
+  const out=[];while(nx.size){const s=nx.keys().next().value,p=[];let k=s;while(nx.has(k)){const n=nx.get(k);nx.delete(k);p.push(pt(k));k=n}
+    if(p.length<8)continue;let a=0,f=0;for(let i=1;i<p.length;i++){const q=Math.hypot(p[i][0]-p[0][0],p[i][1]-p[0][1]);if(q>f)f=q,a=i}
+    p.push(p[0]);const one=cut(p,0,a),two=cut(p,a,p.length-1);out.push(one.concat(two.slice(1,-1)))}
+  return out};
+const out=[];let pts=0,most=0;
+for(const w of [400,600,700,800]){x.font=w+' '+EM+'px Rubik';x.fontKerning='none';out.push('W '+w+' '+document.fonts.check(x.font));
+for(const k of C){const s=String.fromCharCode(k),m=x.measureText(s),l=Math.floor(-m.actualBoundingBoxLeft)-3,r=Math.ceil(m.actualBoundingBoxRight)+3,t=Math.ceil(m.actualBoundingBoxAscent)+3,b=Math.ceil(m.actualBoundingBoxDescent)+3,W=Math.max(1,r-l),H=Math.max(1,t+b);
+  let q='G '+k+' '+m.width.toFixed(2);if(m.actualBoundingBoxRight>-m.actualBoundingBoxLeft&&k!=32){x.clearRect(0,0,1500,1700);x.fillText(s,-l,t);
+  for(const o of trace(x.getImageData(0,0,W,H).data,W,H)){const z=o.map(([a,b])=>[Math.round(a+l),Math.round(t-b)]).filter((a,i,f)=>{const p=f[(i+f.length-1)%f.length];return a[0]!=p[0]||a[1]!=p[1]});if(z.length<3)continue;pts+=z.length;most=Math.max(most,z.length);q+=' /'+z.map(a=>a[0]+','+a[1]).join(' ')}}out.push(q)}
+const P="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:'-/&!?()",A={};x.fontKerning='none';for(const a of P)A[a]=x.measureText(a).width;x.fontKerning='normal';
+for(const a of P)for(const b of P){const g=x.measureText(a+b).width-A[a]-A[b];if(Math.abs(g)>=3)out.push('K '+a.charCodeAt(0)+' '+b.charCodeAt(0)+' '+g.toFixed(1))}
+await new Promise(r=>setTimeout(r,0));document.getElementById('o').textContent=w+' '+pts}
+document.getElementById('o').textContent=out.join('\n')+'\nEND '+pts+' '+most;document.title='done '+pts})()
+</script>

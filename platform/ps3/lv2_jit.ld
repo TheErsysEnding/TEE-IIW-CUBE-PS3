@@ -117,6 +117,9 @@ SECTIONS
 	.sys_proc_param     : { KEEP (*(.sys_proc_param)) } : hdr_text : hdr_param
 	.sys_proc_prx_param : { KEEP (*(.sys_proc_prx_param)) } : hdr_text : hdr_prx
 
+	/* Memory for the code the recompiler makes: part of the text, but not in the file. See ps3_jit.cpp */
+	.jit_text           : ALIGN(64K) { KEEP (*(.jit_text)) } : hdr_text
+
 	. = ALIGN(64K);
 	
 	.ppu_data           : { *(.ppu_data .ppu_data.*) } : hdr_data

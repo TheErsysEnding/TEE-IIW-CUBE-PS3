@@ -703,11 +703,13 @@ void tex_check(Tex *e, const CxGxTex *t, int force)
     if (e->gen != g_cxTexWriteGen) force = 1;
     u64 q = cx_gx_tex_hash_quick(t, 64), h = 0;
     int changed = q != e->quick;
+    /* one picture in 16, each texture has its own; and also when that picture has gone by since the last look without the texture in it */
+    const u32 turn = s.frame + (t->addr >> 5), last = e->checked + (t->addr >> 5);
     e->checked = s.frame;
     e->inval = t->inval;
     e->gen = g_cxTexWriteGen;
     share_checked(e);
-    if (!changed && (force || !((s.frame + (t->addr >> 5)) & 15)))
+    if (!changed && (force || !(turn & 15) || (turn ^ last) >> 4))
     {
         h = cx_gx_tex_hash(t);
         changed = h != e->hash;

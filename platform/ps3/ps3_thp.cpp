@@ -34,6 +34,7 @@ struct Head
     u32 quant[3];           /* the 64 quantisers of each colour, in zigzag order */
     u32 codes[4];           /* DC 0 and 1, AC 0 and 1: how many codes there are of every length, then their symbols. 0: not there */
     u32 which;              /* 4 bits for each colour: which codes for DC (1) and AC (2) */
+    u32 restart;            /* the units of 16x16 pixels between two places where the reading can begin anew. 0: there are none */
 };
 
 struct Answer { s32 result; u32 used, ticks, unused; };
@@ -144,7 +145,8 @@ static int read_head(const u8 *const start, const u8 *const end, Head *head)
         }
         else if (mark == 0xDD)
         {
-            if (len >= 2 && (seg[0] | seg[1])) return -1;
+            if (len < 2) return -1;
+            head->restart = (u32)seg[0] << 8 | seg[1];
         }
         else if (mark == 0xDA)
         {
@@ -277,6 +279,7 @@ static int take(CxSystem *s, u32 file, u32 ty, u32 tu, u32 tv)
         for (k = 0; k < 3; k++) job->arg[3 + k] = p->shift + head.quant[k];
         for (k = 0; k < 4; k++) job->arg[6 + k] = head.codes[k] ? p->shift + head.codes[k] : 0;
         job->arg[10] = head.which;
+        job->arg[11] = head.restart;
         p->start = ticks();
         ps3_spe_go(SPE_RING_MAIN);
     }

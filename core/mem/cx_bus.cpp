@@ -265,8 +265,12 @@ void cx_bus_code_written(CxBus *b, u32 phys, u32 len)
     else cx_bus_mark(b, phys, len);
     if (!b->codeMap || !len) return;
     phys &= g_cxRamMask;
-    if (phys >= CX_RAM_ALLOC) return; /* only code in MEM1 is ever compiled */
-    if (len > CX_RAM_ALLOC - phys) len = CX_RAM_ALLOC - phys;
+    if (phys >= CX_RAM_ALLOC)
+    {
+        if (!g_cxWii || phys < CX_MEM2_BASE || phys >= CX_WII_RAM_ALLOC) return;
+        if (len > CX_WII_RAM_ALLOC - phys) len = CX_WII_RAM_ALLOC - phys;
+    }
+    else if (len > CX_RAM_ALLOC - phys) len = CX_RAM_ALLOC - phys;
     last = (phys + len - 1) >> 5;
     for (line = phys >> 5; line <= last; line++)
         if (b->codeMap[line])

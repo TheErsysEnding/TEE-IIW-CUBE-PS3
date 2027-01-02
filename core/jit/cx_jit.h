@@ -163,6 +163,8 @@ struct CxJitStats
     u64 fmRedo;
 };
 
+enum { CX_JIT_HLE_THP = 8, CX_JIT_HLE_REVERB = 1 << 25 }; /* hleMask: the pictures of a film, the big reverb of the Wii */
+
 struct CxJit
 {
     struct CxSystem *sys;
@@ -380,7 +382,7 @@ struct CxJit
     int fifoKeep;
     int retStack;
     int hle;
-    u32 hleMask;
+    u32 hleMask;                /* bits: see compile_pass(); CX_JIT_HLE_... */
     u32 drawSkipCount;
     u64 spinLast, spinNext;
     u32 spinPc, spinIdle;

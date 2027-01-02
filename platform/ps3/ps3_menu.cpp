@@ -19,6 +19,7 @@ static const struct { const char *what; float seconds; } TESTS[] = {
 static const float READY = 2.0f;
 
 static const int LIMITS[] = { 20, 25, 30, 35, 40, 45 }, VOLUMES[] = { 100, 80, 60, 40, 20, 0 };
+static const char *const LANGUAGES[] = { "Automatic", "English", "Deutsch", "Fran\xC3\xA7" "ais", "Espa\xC3\xB1ol", "Italiano", "Nederlands" }; /* the numbers of a Wii */
 static const char *const SHAPES[] = { "Automatic", "16:9", "4:3" }, *const HOLD[] = { "Sideways", "With Nunchuk", "Pointing", "Classic Controller" };
 static const char *const SHAKES[2][2] = { { "Motion or R2", "Only R2" }, { "Motion or R1", "Only R1" } }; /* sideways; all others */
 static u32 s_bg;
@@ -31,13 +32,14 @@ static const u32 LINK_QR[29] = {
     0x0DFA9ACD, 0x1B133700, 0x015CE97F, 0x03192541, 0x07F2775D, 0x1CBD215D, 0x09FEB95D, 0x0B3D4341, 0x054E1C7F
 };
 
-enum { ROW_SHAPE, ROW_FPS, ROW_VOLUME, ROW_TILT, ROW_CPU, ROW_DRAW, ROW_SCAN, ROW_TEST, ROWS };
+enum { ROW_SHAPE, ROW_LANGUAGE, ROW_FPS, ROW_VOLUME, ROW_TILT, ROW_CPU, ROW_DRAW, ROW_SCAN, ROW_TEST, ROWS };
 static const struct { const char *name, *help; } ROW[ROWS] = {
     { "Picture shape", "How games fill the screen. Automatic goes by the shape of the TV. A Wii game hears of it when it starts." },
+    { "Game language", "For games that have more than one. Automatic takes the language of the PS3 if the game has it. Used from the next start of a game." },
     { "FPS counter", "Shows in a corner how many pictures a second a game makes and how fast it runs." },
-    { "Volume", "How loud games are." },
+    { "Volume", "How loud games and the menu are." },
     { "Full steering at", "How far you tilt the controller until Mario Kart steers all the way. A smaller angle reacts sooner." },
-    { "Processor", "The recompiler makes games fast. The interpreter is slow and only helps to find faults. Used from the next start of a game." },
+    { "Processor", "The recompiler makes games fast. If a game goes wrong, for example when it saves, try the careful one: slower, but without shortcuts. The interpreter is very slow. Used from the next start of a game." },
     { "Drawing", "RSX is the graphics chip of the PS3. Software drawing is slow and only for comparing pictures. Used from the next start of a game." },
     { "Game folders", "Looks for new games in ROMS/WII and ROMS/GameCube, on the hard drive and on USB." },
     { "Self-test", "Checks the recompiler and the SPEs. Takes a few seconds." }
@@ -164,10 +166,18 @@ static int change(Menu *m, int row, int by)
     switch (row)
     {
     case ROW_SHAPE:  return choose(&m->set.shape, by, 3, 1);
+    case ROW_LANGUAGE: return choose(&m->set.language, by, 7, 1);
     case ROW_FPS:    return choose(&m->set.fps, by, 2, 1);
     case ROW_VOLUME: return choose(&m->set.volume, -by, 6, 0);
     case ROW_TILT:   return choose(&m->set.tilt, by, 6, 0);
-    case ROW_CPU:    return choose(&m->set.cpu, by, 2, 1);
+    case ROW_CPU: /* 1 has been the interpreter from the beginning, so the one between them is 2 */
+    {
+        static const int AT[] = { 0, 2, 1 };
+        int at = AT[m->set.cpu];
+        const int ask = choose(&at, by, 3, 1);
+        m->set.cpu = AT[at];
+        return ask;
+    }
     case ROW_DRAW:   return choose(&m->set.draw, by, 2, 1);
     }
     if (m->playing >= 0)
@@ -178,7 +188,7 @@ static int change(Menu *m, int row, int by)
     return row == ROW_SCAN ? MENU_SCAN : MENU_TEST;
 }
 
-int menu_press(Menu *m, u32 key)
+static int press(Menu *m, u32 key)
 {
     static const char *const LATER = "Recording is not available yet.";
     const int side = key & MENU_KEY_LEFT ? -1 : key & MENU_KEY_RIGHT ? 1 : 0, down = key & MENU_KEY_UP ? -1 : key & MENU_KEY_DOWN ? 1 : 0;
@@ -265,6 +275,20 @@ int menu_press(Menu *m, u32 key)
     if (down) choose(&m->row, down, ROWS, 0);
     else if (side || (key & MENU_KEY_CROSS)) return change(m, m->row, side < 0 ? -1 : 1);
     return MENU_NOTHING;
+}
+
+int menu_press(Menu *m, u32 key, int *sound)
+{
+    const int screen = m->screen, test = m->test, panel = !m->panel.empty(), at[6] = { m->tab, m->pick, m->inActs, m->act, m->row, m->item }, ask = press(m, key);
+    const int now[6] = { m->tab, m->pick, m->inActs, m->act, m->row, m->item }, other = m->screen != screen || (panel && m->panel.empty());
+    *sound = MENU_QUIET;
+    if (!m->note.empty()) *sound = MENU_REFUSED;
+    else if (ask == MENU_CHANGED || (ask == MENU_NOTHING && !other && m->test == test))
+    {
+        if (ask == MENU_CHANGED || memcmp(at, now, sizeof(at))) *sound = key & (MENU_KEY_LEFT | MENU_KEY_DOWN | MENU_KEY_L1 | MENU_KEY_CIRCLE) ? MENU_LOWER : MENU_HIGHER;
+    }
+    else *sound = (key & (MENU_KEY_CIRCLE | MENU_KEY_START) && screen != MENU_LIBRARY) || (key & MENU_KEY_CIRCLE) || (test && !m->test) || ask == MENU_LEAVE ? MENU_WENT_BACK : MENU_CHOSEN;
+    return ask;
 }
 
 int menu_test(Menu *m, float seconds)
@@ -477,15 +501,16 @@ static void cover(const MenuGame &g, int x, int y, int large)
     const int w = large ? BIG_W : COVER_W, h = large ? BIG_H : COVER_H, r = large ? 12 : 8, font = large ? UI_SUB : UI_CAP, step = large ? 36 : 21;
     const u32 *px = large ? g.big : g.cover;
     char line[6][96];
+    u32 back = 0xFF000000u;
     int n, i;
     if (px)
     {
         ui_picture(px, w, h, x, y, r);
         return;
     }
-    /* no picture: its name on its colour */
-    ui_box(x, y, w, h, r, 0xFF000000u | g.tint);
-    ui_box(x, y, w, h, r, 0x2EFFFFFFu);
+    /* no picture: its name on its colour, a bit brighter */
+    for (i = 0; i < 24; i += 8) back |= ((g.tint >> i & 255) * 210 + 255 * 46) >> 8 << i;
+    ui_box(x, y, w, h, r, back);
     n = ui_wrap_even(font, g.title.c_str(), w - (large ? 32 : 12), line, 6);
     if (n > 6) n = 6;
     for (i = 0; i < n; i++)
@@ -723,10 +748,10 @@ static void draw_controls(const Menu *m)
         for (i = 0; i < 2; i++)
         {
             const float side = i ? 1.0f : -1.0f, x = 946 + side * 57.5f;
-            ui_line(x, 310, x, 396, 2.4f, PAPER);
-            ui_line(x, 396, x + side * 30, 396, 2.4f, PAPER);
+            ui_line(x, 310, x, 430, 2.4f, PAPER);
+            ui_line(x, 430, x + side * 30, 430, 2.4f, PAPER);
             ui_circle(x, 306, 5, 0, PAPER);
-            ui_text(UI_ITEM, (int)(x + side * 42) - (i ? 0 : ui_width(UI_ITEM, below[i])), 396, PAPER, below[i]);
+            ui_text(UI_ITEM, (int)(x + side * 42) - (i ? 0 : ui_width(UI_ITEM, below[i])), 430, PAPER, below[i]);
         }
     }
     if (wii && !m->test)
@@ -766,23 +791,24 @@ static void draw_settings(const Menu *m)
     ui_text(UI_HEAD, LEFT, 138, PAPER, "Settings");
     for (i = 0; i < ROWS; i++)
     {
-        const int y = 183 + i * 58;
+        const int y = 178 + i * 52;
         const char *v = t;
         switch (i)
         {
         case ROW_SHAPE:  v = SHAPES[m->set.shape]; break;
+        case ROW_LANGUAGE: v = LANGUAGES[m->set.language]; break;
         case ROW_FPS:    v = m->set.fps ? "On" : "Off"; break;
         case ROW_VOLUME: if (menu_volume(&m->set)) snprintf(t, sizeof(t), "%d%%", menu_volume(&m->set)); else v = "Off"; break;
         case ROW_TILT:   snprintf(t, sizeof(t), "%d\xC2\xB0", menu_limit(&m->set)); break;
-        case ROW_CPU:    v = m->set.cpu ? "Interpreter" : "Recompiler"; break;
+        case ROW_CPU:    v = m->set.cpu == 1 ? "Interpreter" : m->set.cpu ? "Careful recompiler" : "Recompiler"; break;
         case ROW_DRAW:   v = m->set.draw ? "Software" : "RSX"; break;
         case ROW_SCAN:   v = "Scan again"; break;
         default:         v = "Run"; break;
         }
-        ui_box(LEFT, y, 660, 52, 12, GLASS);
-        ui_text(UI_TEXT, LEFT + 20, y + 26, PAPER, ROW[i].name);
-        ui_text(UI_BOLD, LEFT + 640 - ui_width(UI_BOLD, v), y + 26, PAPER, v);
-        if (i == m->row) focus(LEFT, y, 660, 52, 12);
+        ui_box(LEFT, y, 660, 46, 12, GLASS);
+        ui_text(UI_TEXT, LEFT + 20, y + 23, PAPER, ROW[i].name);
+        ui_text(UI_BOLD, LEFT + 640 - ui_width(UI_BOLD, v), y + 23, PAPER, v);
+        if (i == m->row) focus(LEFT, y, 660, 46, 12);
     }
     ui_text(UI_SUB, 780, 203, PAPER, ROW[m->row].name);
     n = ui_wrap(UI_TEXT, m->row == ROW_TEST && !m->report.empty() ? m->report.c_str() : ROW[m->row].help, 436, line, 6);
@@ -857,50 +883,43 @@ static void draw_panel(const std::string &all)
     ui_text(UI_BOLD, i, h + 62, INK, "OK");
 }
 
-void menu_draw_start(u32 *px, float left, int whole)
+u32 menu_draw_start(float left)
 {
     enum { DOT = 12, SIDE = (29 + 8) * DOT, X = RIGHT - SIDE, Y = 112, LONG = 420 };
     static const char *const HINTS[] = { "X|Skip", NULL };
-    ui_target(px, UI_W, UI_H);
-    if (whole)
-    {
-        int x, y, from;
-        s_bg = 0xFF17267Eu;
-        ui_wall(s_bg);
-        logo((float)LEFT - 14, 92, 3.4f);
-        x = ui_text(UI_TITLE, LEFT, 278, PAPER, MENU_NAME);
-        ui_text(UI_SUB, LEFT + x + 18, 289, PAPER, MENU_VERSION);
-        ui_text(UI_HEAD, LEFT, 372, RED, LINK);
-        ui_text(UI_SUB, LEFT, 428, PAPER, "Scan the code with your phone.");
-        ui_text(UI_TEXT, LEFT, 498, PAPER, "100% vibecoded with Claude Code");
-        ui_text(UI_HINT, LEFT, 548, PAPER, "Based on HarissaCube by Mohamed Aymen.");
-        ui_text(UI_HINT, LEFT, 577, PAPER, "Free software, GPL 2.0, no warranty. Not affiliated with Nintendo.");
-        ui_box(X, Y, SIDE, SIDE, 18, 0xFFFFFFFFu);
-        for (y = 0; y < 29; y++)
-            for (x = 0; x < 29; x++)
-            {
-                if (!(LINK_QR[y] >> x & 1)) continue;
-                for (from = x; x < 28 && LINK_QR[y] >> (x + 1) & 1;) x++;
-                ui_box(X + (4 + from) * DOT, Y + (4 + y) * DOT, (x + 1 - from) * DOT, DOT, 0, 0xFF000000u);
-            }
-        hints(HINTS);
-    }
+    int x, y, from;
+    ui_begin(UI_W, UI_H);
+    s_bg = 0xFF17267Eu;
+    logo((float)LEFT - 14, 92, 3.4f);
+    x = ui_text(UI_TITLE, LEFT, 278, PAPER, MENU_NAME);
+    ui_text(UI_SUB, LEFT + x + 18, 289, PAPER, MENU_VERSION);
+    ui_text(UI_HEAD, LEFT, 372, RED, LINK);
+    ui_text(UI_SUB, LEFT, 428, PAPER, "Scan the code with your phone.");
+    ui_text(UI_TEXT, LEFT, 498, PAPER, "100% vibecoded with Claude Code");
+    ui_text(UI_HINT, LEFT, 548, PAPER, "Based on HarissaCube by Mohamed Aymen.");
+    ui_text(UI_HINT, LEFT, 577, PAPER, "Free software, GPL 2.0, no warranty. Not affiliated with Nintendo.");
+    ui_box(X, Y, SIDE, SIDE, 18, 0xFFFFFFFFu);
+    for (y = 0; y < 29; y++)
+        for (x = 0; x < 29; x++)
+        {
+            if (!(LINK_QR[y] >> x & 1)) continue;
+            for (from = x; x < 28 && LINK_QR[y] >> (x + 1) & 1;) x++;
+            ui_box(X + (4 + from) * DOT, Y + (4 + y) * DOT, (x + 1 - from) * DOT, DOT, 0, 0xFF000000u);
+        }
+    hints(HINTS);
     ui_box(LEFT, 672, LONG, 8, 4, 0xFF0D1650u);
     if (left > 0.02f) ui_box(LEFT, 672, (int)((float)LONG * (left < 1 ? left : 1)), 8, 4, PAPER);
+    return s_bg;
 }
 
-void menu_draw(const Menu *m, u32 *px)
+u32 menu_draw(const Menu *m)
 {
-    ui_target(px, UI_W, UI_H);
+    ui_begin(UI_W, UI_H);
     s_bg = 0xFF000000u | (u32)m->r << 16 | (u32)m->g << 8 | (u32)m->b;
     if (m->screen == MENU_PAUSE) draw_pause(m);
-    else
-    {
-        ui_wall(s_bg);
-        if (m->screen == MENU_LIBRARY) draw_library(m);
-        else if (m->screen == MENU_CONTROLS) draw_controls(m);
-        else draw_settings(m);
-    }
+    else if (m->screen == MENU_LIBRARY) draw_library(m);
+    else if (m->screen == MENU_CONTROLS) draw_controls(m);
+    else draw_settings(m);
     if (!m->note.empty())
     {
         /* between what has to stay readable: the cover in the library, the list in the pause */
@@ -914,16 +933,16 @@ void menu_draw(const Menu *m, u32 *px)
         for (i = 0; i < n; i++) ui_text(UI_BOLD, middle - ui_width(UI_BOLD, line[i]) / 2, 120 + i * 30, INK, line[i]);
     }
     if (!m->panel.empty()) draw_panel(m->panel);
+    return m->screen == MENU_PAUSE ? 0 : s_bg;
 }
 
-void menu_draw_fps(u32 *px, int w, int h, u32 rate, u32 speed)
+void menu_draw_fps(u32 rate, u32 speed)
 {
     char t[32];
-    ui_target(px, w, h);
-    ui_clear(0);
-    ui_box(0, 0, w, h, 9, 0xD010162Fu);
+    ui_begin(FPS_W, FPS_H);
+    ui_box(0, 0, FPS_W, FPS_H, 9, 0xD010162Fu);
     snprintf(t, sizeof(t), "%u fps", rate);
-    ui_text(UI_TAB, 14, h / 2, PAPER, t);
+    ui_text(UI_TAB, 14, FPS_H / 2, PAPER, t);
     snprintf(t, sizeof(t), "%u%%", speed);
-    ui_text(UI_HINT, w - 14 - ui_width(UI_HINT, t), h / 2, PAPER, t);
+    ui_text(UI_HINT, FPS_W - 14 - ui_width(UI_HINT, t), FPS_H / 2, PAPER, t);
 }

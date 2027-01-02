@@ -1,5 +1,6 @@
 // HarissaCube - GameCube and Wii emulator for the Xbox 360
 // Copyright (C) 2026 Mohamed Aymen
+// Changed for the PS3 in December 2026 by TheErsysEnding (TEE IIW CUBE)
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cx_hw.h"
 #include "../system/cx_split.h"
@@ -22,6 +23,12 @@ enum
     MBIT_BYTES = 128 * 1024,
     CARD_MBITS = 16
 };
+
+void (*g_cxCardHook)(CxSystem *s, int slot, u32 cmd, u32 addr, u32 bytes);
+static void tell(CxSystem *s, int slot, u32 cmd, u32 addr, u32 bytes)
+{
+    if (g_cxCardHook) g_cxCardHook(s, slot, cmd, addr, bytes);
+}
 
 static const u32 READ_RATE = 512 * 1024;
 static const u32 WRITE_RATE = 98432;
@@ -74,8 +81,8 @@ static void format(CxSystem *s, u8 *card, u32 mbits)
     }
     cx_store_be32(h + 0x0C, (u32)(t >> 32));
     cx_store_be32(h + 0x10, (u32)t);
-    memcpy(h + 0x14, sram + 0x0C, 4);
-    cx_store_be32(h + 0x18, sram[0x12]);
+    memcpy(h + 0x14, sram + 0x10, 4); /* in front of the settings are the 4 bytes of the clock */
+    cx_store_be32(h + 0x18, sram[0x16]);
     cx_store_be32(h + 0x1C, 0);
     cx_store_be16(h + 0x20, 0);
     cx_store_be16(h + 0x22, (u16)mbits);
@@ -117,6 +124,7 @@ int cx_memcard_insert(CxSystem *s, int slot, const char *path)
 {
     CxMemcard *m = &s->exi.card[slot];
     u32 size = CARD_MBITS * MBIT_BYTES;
+    int bad = 0;
     FILE *f;
     cx_memcard_eject(s, slot);
     m->data = (u8 *)malloc(size);
@@ -138,13 +146,20 @@ int cx_memcard_insert(CxSystem *s, int slot, const char *path)
             {
                 u8 *d = (u8 *)realloc(m->data, (size_t)len);
                 if (d) m->data = d, m->size = size = (u32)len, m->mbits = size / MBIT_BYTES;
+                else bad = 1;
             }
-            if (fread(m->data, 1, size, f) != size) format(s, m->data, m->mbits);
+            if (!bad && fread(m->data, 1, size, f) != size) bad = 1;
         }
         else
-            format(s, m->data, m->mbits);
+            bad = 1;
         fclose(f);
-        CX_INFO("[card] slot %c: %s (%u blocks)", 'A' + slot, path, m->mbits * 16 - 5);
+        if (bad)
+        {
+            format(s, m->data, m->mbits);
+            CX_WARN("[card] slot %c: %s is %ld bytes long and cannot be used as a card, so there is an empty one in the slot", 'A' + slot, path, len);
+        }
+        else
+            CX_INFO("[card] slot %c: %s (%u blocks)", 'A' + slot, path, m->mbits * 16 - 5);
     }
     else
     {
@@ -159,7 +174,7 @@ int cx_memcard_insert(CxSystem *s, int slot, const char *path)
     m->cmdDoneAt = m->xferDoneAt = CX_NEVER;
     set_flash_id(s, slot);
     s->exi.ch[slot].status |= 1u << 11;
-    return 0;
+    return bad;
 }
 
 int cx_memcard_flush(CxSystem *s, int slot)
@@ -203,12 +218,15 @@ void cx_memcard_select(CxSystem *s, int slot, int selected)
         m->position = 0;
         return;
     }
+    if (m->command != CMD_READ_ARRAY && m->command != CMD_PAGE_PROGRAM && m->command != CMD_SECTOR_ERASE)
+        tell(s, slot, m->command, m->command == CMD_SET_INTERRUPT ? (u32)m->interruptSwitch : 0, 0);
     switch (m->command)
     {
     case CMD_SECTOR_ERASE:
         if (m->position > 2)
         {
             u32 a = m->address & (m->size - 1) & ~(BLOCK - 1);
+            tell(s, slot, CMD_SECTOR_ERASE, a, BLOCK);
             memset(m->data + a, 0xFF, BLOCK);
             changed(s, m);
             m->status |= ST_BUSY;
@@ -229,6 +247,7 @@ void cx_memcard_select(CxSystem *s, int slot, int selected)
         if (m->position >= 5)
         {
             u32 count = m->position - 5, i = 0;
+            if (count) tell(s, slot, CMD_PAGE_PROGRAM, m->address & (m->size - 1), count);
             m->status &= ~ST_BUSY;
             while (count--)
             {
@@ -338,6 +357,7 @@ void cx_memcard_dma(CxSystem *s, int slot, u32 addr, u32 len, int write)
     CxMemcard *m = &s->exi.card[slot];
     u32 i;
     if (!m->data) return;
+    tell(s, slot, write ? CMD_PAGE_PROGRAM : CMD_READ_ARRAY, m->address & (m->size - 1), len);
     for (i = 0; i < len; i++)
     {
         u8 *p = cx_ram(s, addr + i);

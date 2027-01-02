@@ -1,11 +1,14 @@
 // HarissaCube - GameCube and Wii emulator for the Xbox 360
 // Copyright (C) 2026 Mohamed Aymen
+// Changed for the PS3 in December 2026 by TheErsysEnding (TEE IIW CUBE)
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cx_hw.h"
 
 #include <string.h>
 
 #include "../common/cx_log.h"
+
+int g_cxLeaveAsked;
 
 static void update_external(CxSystem *s)
 {
@@ -25,6 +28,7 @@ void cx_pi_reset(CxSystem *s)
     s->pi.cause = CX_INT_RST_BUTTON | CX_INT_VI;
     s->pi.unknown = 0x1FF;
     s->pi.busStrength = 0x02492492;
+    g_cxLeaveAsked = 0;
     update_external(s);
 }
 
@@ -69,6 +73,8 @@ static void pi_write(CxSystem *s, u32 off, u32 v)
         s->pi.resetCode = v;
         CX_INFO("[pi] reset code %08X", v);
         if (!g_cxWii && !(v & 4)) cx_di_pi_reset(s);
+        /* the lowest bit held low resets the whole console: the game on the disc begins anew, or if it has said so in the settings of the console the menu comes */
+        if (!g_cxWii && !(v & 1)) g_cxLeaveAsked = s->exi.sram[0x17] & 0x40 ? 2 : 1;
         break;
     case 0x28: s->pi.unknown = v & 0x3FF; break;
     case 0x30: s->pi.busStrength = v & 0x07FFFFFF; break;

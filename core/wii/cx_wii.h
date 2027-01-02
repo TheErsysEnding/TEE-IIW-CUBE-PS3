@@ -33,6 +33,7 @@ struct CxWiiInput;
 extern CxWiiInput g_cxWiiIn[4];
 extern int g_cxWiiExt[4];
 extern int g_cxWiiPtrAbs[4];
+extern int g_cxWiiPtrWide; /* how far the pointer can go from the middle, 100 = to the edge of the screen */
 extern float g_cxWiiPtrStep; /* how far a stick moves the pointer in a field; the screen is 2 wide */
 extern int g_cxWiiReports; /* how often in a field a remote that reports all the time does so (the real one: 200 times a second). With 1 a game that asks twice in a field gets nothing the second time: Super Mario Galaxy then takes the pointer for lost */
 extern int g_cxWiiStill; /* a remote that turns by no more than this in a field (32767 = 90 degrees) and is not shaken has nothing new to tell before the next one: it reports once. 0: always as often as it says above */
